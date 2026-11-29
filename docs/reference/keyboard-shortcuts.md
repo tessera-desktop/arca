@@ -25,7 +25,12 @@ in Arca.
 | Shortcut | Context | Action |
 |----------|---------|--------|
 | `Up Arrow` / `Down Arrow` | Listing | Move selection up or down. |
+| `Shift+Up` / `Shift+Down` | Listing | Extend selection range vertically (disabled in single-select choosers). |
 | `Left Arrow` / `Right Arrow` | Grid | Move selection horizontally across grid items. |
+| `Shift+Left` / `Shift+Right` | Grid | Extend selection range horizontally across grid items (disabled in single-select choosers). |
+| `Ctrl+Click` | Listing (Grid, List, active Miller column) | Toggle an individual item in the multi-selection (clamped to single-select in single-select choosers). |
+| `Shift+Click` | Listing (Grid, List, active Miller column) | Select contiguous range from the anchor to the clicked item. |
+| `Ctrl+Shift+Click` | Listing (Grid, List, active Miller column) | Add contiguous range from the anchor to the existing multi-selection without clearing earlier items. |
 | `Left Arrow` | Miller columns | Go to the parent directory; it moves into the centre column. |
 | `Right Arrow` | Miller columns | Enter the selected directory (it moves into the centre column); on a file, open it. |
 | `Enter` | Listing | Open selected directory or launch default application for file. |

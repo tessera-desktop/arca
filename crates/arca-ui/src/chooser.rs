@@ -3,7 +3,7 @@
 //! Provides the complete UI and interaction layer for
 //! `org.freedesktop.impl.portal.FileChooser` requests.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -22,6 +22,16 @@ use crate::theme::{self, Tones};
 pub(crate) const CHOOSER_OVERWRITE_MODAL: &str = "chooser-overwrite-modal";
 pub(crate) const CHOOSER_FILTER_DROPDOWN: &str = "chooser-filter-dropdown";
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ChooserAcceptAction {
+    /// Submit these absolute paths and close the chooser.
+    Accept(Vec<PathBuf>),
+    /// Descend into the named child directory instead of submitting.
+    Descend(String),
+    /// Nothing eligible to accept yet; keep the chooser open.
+    Ignore,
+}
+
 pub struct ChooserState {
     pub request: FileChooserRequest,
     pub save_name: TextBuf,
@@ -33,9 +43,6 @@ pub struct ChooserState {
     pub filter_menu_open: bool,
     pub choices: Vec<(String, String)>,
     pub choice_menus_open: HashMap<String, bool>,
-    /// Paths staged by Ctrl/Shift-click in `multiple` mode. When the request
-    /// allows it, this — not just the active cursor — is what Accept returns.
-    pub selected_paths: BTreeSet<PathBuf>,
     pub overwrite_confirm: Option<PathBuf>,
     pub result: Option<FileChooserResponse>,
     pub done: bool,
@@ -106,35 +113,102 @@ impl ChooserState {
             filter_menu_open: false,
             choices,
             choice_menus_open: HashMap::new(),
-            selected_paths: BTreeSet::new(),
             overwrite_confirm: None,
             result: None,
             done: false,
         }
     }
 
-    /// Whether the request permits selecting more than one path.
+    /// Whether this chooser request permits selecting more than one item.
+    ///
+    /// Only `OpenFile` and `OpenDirectory` honour `request.multiple`; save
+    /// requests always enforce single-item selection.
     pub fn allows_multiple(&self) -> bool {
         self.request.multiple
+            && matches!(
+                self.request.mode,
+                FileChooserMode::OpenFile | FileChooserMode::OpenDirectory
+            )
     }
 
-    /// Stage or unstage `path` in multiple-select mode.
-    pub fn toggle_selected_path(&mut self, path: PathBuf) {
-        if !self.selected_paths.remove(&path) {
-            self.selected_paths.insert(path);
+    /// Number of currently highlighted entries in `state` that are eligible
+    /// for submission under the active chooser mode.
+    pub fn eligible_selection_count(&self, state: &AppState) -> usize {
+        match self.request.mode {
+            FileChooserMode::OpenFile => state
+                .selected_entries()
+                .into_iter()
+                .filter(|entry| !entry.navigable)
+                .count(),
+            FileChooserMode::OpenDirectory => state
+                .selected_entries()
+                .into_iter()
+                .filter(|entry| entry.navigable)
+                .count(),
+            FileChooserMode::SaveFile | FileChooserMode::SaveFiles => 0,
         }
     }
 
-    /// The paths Accept should return, most-specific rule first.
+    /// Resolve what accepting the current `AppState` selection means for an
+    /// `OpenFile` or `OpenDirectory` request (ADR-0029).
     ///
-    /// In multiple mode an explicit staged selection wins; otherwise the
-    /// cursor's row is the answer. In single mode staging is ignored
-    /// entirely, so a request can never receive more paths than it allowed.
-    pub fn accept_selection(&self, cursor: Option<PathBuf>) -> Vec<PathBuf> {
-        if self.allows_multiple() && !self.selected_paths.is_empty() {
-            return self.selected_paths.iter().cloned().collect();
+    /// `AppState` is the sole authoritative selection source; the returned
+    /// paths are always a subset of what is visibly highlighted in `cwd` (or
+    /// `cwd` itself for `OpenDirectory` when no subfolder is selected).
+    pub(crate) fn resolve_open_action(&self, state: &AppState) -> ChooserAcceptAction {
+        let cwd = Path::new(state.cwd());
+        match self.request.mode {
+            FileChooserMode::OpenFile => {
+                if self.allows_multiple() {
+                    let files: Vec<PathBuf> = state
+                        .selected_entries()
+                        .into_iter()
+                        .filter(|entry| !entry.navigable)
+                        .map(|entry| cwd.join(&entry.name))
+                        .collect();
+                    if !files.is_empty() {
+                        return ChooserAcceptAction::Accept(files);
+                    }
+                    // No files selected: if a single directory is focused, descend into it.
+                    if state.selected_count() == 1
+                        && let Some(entry) = state.selected_entry().filter(|e| e.navigable)
+                    {
+                        return ChooserAcceptAction::Descend(entry.name.clone());
+                    }
+                    ChooserAcceptAction::Ignore
+                } else {
+                    match state.selected_entry() {
+                        Some(entry) if entry.navigable => {
+                            ChooserAcceptAction::Descend(entry.name.clone())
+                        }
+                        Some(entry) => ChooserAcceptAction::Accept(vec![cwd.join(&entry.name)]),
+                        None => ChooserAcceptAction::Ignore,
+                    }
+                }
+            }
+            FileChooserMode::OpenDirectory => {
+                if self.allows_multiple() {
+                    let dirs: Vec<PathBuf> = state
+                        .selected_entries()
+                        .into_iter()
+                        .filter(|entry| entry.navigable)
+                        .map(|entry| cwd.join(&entry.name))
+                        .collect();
+                    if !dirs.is_empty() {
+                        return ChooserAcceptAction::Accept(dirs);
+                    }
+                    ChooserAcceptAction::Accept(vec![cwd.to_path_buf()])
+                } else {
+                    let path = state
+                        .selected_entry()
+                        .filter(|entry| entry.navigable)
+                        .map(|entry| cwd.join(&entry.name))
+                        .unwrap_or_else(|| cwd.to_path_buf());
+                    ChooserAcceptAction::Accept(vec![path])
+                }
+            }
+            FileChooserMode::SaveFile | FileChooserMode::SaveFiles => ChooserAcceptAction::Ignore,
         }
-        cursor.into_iter().collect()
     }
 
     pub fn active_filter(&self) -> Option<FileFilter> {
@@ -189,7 +263,7 @@ pub(crate) fn build_chooser_header(
         .row()
         .with_opts(&LayoutOpts {
             height: 42.0,
-            pad: 6.0,
+            padding: optics_ui::Insets::all(6.0),
             gap: 8.0,
             cross: Align::Center,
             bg: tones.tab_bar,
@@ -229,11 +303,18 @@ pub(crate) fn build_chooser_header(
 
 /// Build the bottom action bar for Chooser mode (filename field, filters, choices, cancel & accept buttons).
 pub(crate) fn build_chooser_footer(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
+    let eligible_count = app
+        .chooser
+        .as_ref()
+        .filter(|c| c.allows_multiple())
+        .map(|c| c.eligible_selection_count(&app.state))
+        .unwrap_or(0);
     let Some(chooser) = &mut app.chooser else {
         return;
     };
 
     let mode = chooser.request.mode;
+    let allows_multiple = chooser.allows_multiple();
     let accept_label = chooser
         .request
         .accept_label
@@ -251,12 +332,13 @@ pub(crate) fn build_chooser_footer(app: &mut UiApp, frame: &mut Frame, tones: &T
     frame
         .column()
         .with_opts(&LayoutOpts {
-            pad: 10.0,
+            padding: optics_ui::Insets::xy(12.0, 10.0),
             gap: 8.0,
             cross: Align::Stretch,
             bg: tones.toolbar,
             border: tones.popover_border,
             border_width: 1.0,
+            border_edges: optics_ui::BorderEdges::TOP,
             ..Default::default()
         })
         .show(|frame| {
@@ -347,6 +429,26 @@ pub(crate) fn build_chooser_footer(app: &mut UiApp, frame: &mut Frame, tones: &T
                         }
                     }
 
+                    if allows_multiple && eligible_count > 0 {
+                        let summary = match mode {
+                            FileChooserMode::OpenDirectory => {
+                                if eligible_count == 1 {
+                                    "1 folder selected".to_string()
+                                } else {
+                                    format!("{eligible_count} folders selected")
+                                }
+                            }
+                            _ => {
+                                if eligible_count == 1 {
+                                    "1 file selected".to_string()
+                                } else {
+                                    format!("{eligible_count} files selected")
+                                }
+                            }
+                        };
+                        theme::label_colored_sized(frame, &summary, 12.0, tones.muted);
+                    }
+
                     frame.flex(1.0);
                     frame.spacer(0.0);
 
@@ -358,10 +460,13 @@ pub(crate) fn build_chooser_footer(app: &mut UiApp, frame: &mut Frame, tones: &T
 
                     // Accept button
                     frame.size_next(100.0, 32.0);
-                    let theme = frame.theme();
-                    frame.set_theme(theme.with_bg(tones.selected).with_active(tones.selected));
+                    frame.push_style(
+                        optics_ui::Style::new()
+                            .with_bg(tones.selected)
+                            .with_bg_pressed(tones.selected),
+                    );
                     let accepted = frame.button(&accept_label);
-                    frame.set_theme(theme);
+                    frame.pop_style();
 
                     if accepted {
                         trigger_accepted = true;
@@ -432,12 +537,13 @@ fn build_choice_widget(
                 rect: anchor,
                 layout: LayoutOpts {
                     gap: 2.0,
-                    pad: 4.0,
+                    padding: optics_ui::Insets::all(4.0),
                     cross: Align::Stretch,
                     bg: tones.popover,
                     border: tones.popover_border,
                     border_width: 1.0,
                     corner_radii: CornerRadii::uniform(8.0),
+                    shadow: tones.popover_shadow,
                     min_width: anchor.w.max(140.0),
                     ..Default::default()
                 },
@@ -485,12 +591,13 @@ pub(crate) fn build_filter_popover(app: &mut UiApp, frame: &mut Frame, tones: &T
             band: Band::Modal,
             layout: LayoutOpts {
                 gap: 4.0,
-                pad: 8.0,
+                padding: optics_ui::Insets::all(8.0),
                 cross: Align::Stretch,
                 bg: tones.popover,
                 border: tones.popover_border,
                 border_width: 1.0,
                 corner_radii: CornerRadii::uniform(12.0),
+                shadow: tones.popover_shadow,
                 min_width: 260.0,
                 ..Default::default()
             },
@@ -545,12 +652,13 @@ pub(crate) fn build_overwrite_modal(app: &mut UiApp, frame: &mut Frame, tones: &
             band: Band::Modal,
             layout: LayoutOpts {
                 gap: 12.0,
-                pad: 16.0,
+                padding: optics_ui::Insets::all(16.0),
                 cross: Align::Stretch,
                 bg: tones.card,
                 border: tones.popover_border,
                 border_width: 1.0,
                 corner_radii: CornerRadii::uniform(14.0),
+                shadow: tones.modal_shadow,
                 min_width: 360.0,
                 ..Default::default()
             },
@@ -584,12 +692,11 @@ pub(crate) fn build_overwrite_modal(app: &mut UiApp, frame: &mut Frame, tones: &
                     }
 
                     frame.size_next(90.0, 32.0);
-                    let theme = frame.theme();
-                    frame.set_theme(theme.with_bg(tones.selected));
+                    frame.push_style(optics_ui::Style::new().with_bg(tones.selected));
                     if frame.button("Replace") {
                         action = Some(true);
                     }
-                    frame.set_theme(theme);
+                    frame.pop_style();
                 });
         },
     );
@@ -624,60 +731,34 @@ pub(crate) fn build_overwrite_modal(app: &mut UiApp, frame: &mut Frame, tones: &
 
 /// Trigger accept logic depending on current chooser mode.
 pub(crate) fn trigger_accept(app: &mut UiApp) {
-    let Some(chooser) = &mut app.chooser else {
+    let Some(mode) = app.chooser.as_ref().map(|c| c.request.mode) else {
         return;
     };
 
-    match chooser.request.mode {
-        FileChooserMode::OpenFile => {
-            // A directory row means "descend", never "accept": a picker must
-            // not return a folder for an OpenFile request.
-            if let Some(entry) = app.state.selected_entry().filter(|e| e.navigable) {
-                let name = entry.name.clone();
-                app.state.open_child(&name);
-                return;
-            }
-            let cursor = app
-                .state
-                .selected_entry()
-                .filter(|entry| !entry.navigable)
-                .map(|entry| Path::new(app.state.cwd()).join(&entry.name));
-            let paths = chooser.accept_selection(cursor);
-            if paths.is_empty() {
-                return;
-            }
-            chooser.accept_paths(paths);
-            optics_window::window_close();
-        }
-        FileChooserMode::OpenDirectory => {
-            let paths = if chooser.allows_multiple() && !chooser.selected_paths.is_empty() {
-                let staged: Vec<PathBuf> = chooser
-                    .selected_paths
-                    .iter()
-                    .filter(|p| p.is_dir())
-                    .cloned()
-                    .collect();
-                if !staged.is_empty() {
-                    staged
-                } else {
-                    vec![PathBuf::from(app.state.cwd())]
-                }
-            } else {
-                let path = if let Some(entry) = app.state.selected_entry() {
-                    if entry.navigable {
-                        Path::new(app.state.cwd()).join(&entry.name)
-                    } else {
-                        PathBuf::from(app.state.cwd())
+    match mode {
+        FileChooserMode::OpenFile | FileChooserMode::OpenDirectory => {
+            let action = app
+                .chooser
+                .as_ref()
+                .expect("checked above")
+                .resolve_open_action(&app.state);
+            match action {
+                ChooserAcceptAction::Accept(paths) => {
+                    if let Some(chooser) = &mut app.chooser {
+                        chooser.accept_paths(paths);
                     }
-                } else {
-                    PathBuf::from(app.state.cwd())
-                };
-                vec![path]
-            };
-            chooser.accept_paths(paths);
-            optics_window::window_close();
+                    optics_window::window_close();
+                }
+                ChooserAcceptAction::Descend(name) => {
+                    app.open_child(&name);
+                }
+                ChooserAcceptAction::Ignore => {}
+            }
         }
         FileChooserMode::SaveFile => {
+            let Some(chooser) = &mut app.chooser else {
+                return;
+            };
             let mut name = chooser.save_name.as_str().trim().to_string();
             if name.is_empty() || name.contains('/') || name.contains('\0') {
                 return;
@@ -705,6 +786,9 @@ pub(crate) fn trigger_accept(app: &mut UiApp) {
             }
         }
         FileChooserMode::SaveFiles => {
+            let Some(chooser) = &mut app.chooser else {
+                return;
+            };
             let folder = if let Some(entry) = app.state.selected_entry() {
                 if entry.navigable {
                     Path::new(app.state.cwd()).join(&entry.name)
@@ -966,23 +1050,18 @@ mod tests {
         );
     }
 
-    /// A `multiple` OpenFile request must return every staged path. The
-    /// staged set (`ChooserState::selected_paths`) was never written to, so
-    /// the picker silently degraded to single selection and the
-    /// `--choose-files` / portal `multiple: true` contracts were broken.
-    #[test]
-    fn chooser_multiple_returns_every_staged_path() {
-        let (_dir, mut app) = fixture_two_files();
-        let mut ui = optics_ui::Ui::headless().expect("headless ui");
-        let settle = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
-        let request = arca_engine::chooser::FileChooserRequest {
-            mode: arca_engine::chooser::FileChooserMode::OpenFile,
+    fn open_request(
+        mode: arca_engine::chooser::FileChooserMode,
+        multiple: bool,
+    ) -> arca_engine::chooser::FileChooserRequest {
+        arca_engine::chooser::FileChooserRequest {
+            mode,
             app_id: "io.arca.Test".into(),
-            title: "Pick files".into(),
+            title: "Pick".into(),
             accept_label: None,
             modal: true,
             parent_window: None,
-            multiple: true,
+            multiple,
             current_folder: None,
             current_name: None,
             current_file: None,
@@ -990,134 +1069,301 @@ mod tests {
             current_filter: None,
             choices: Vec::new(),
             files: Vec::new(),
-        };
-        app.chooser = Some(ChooserState::new(request));
-        frame(&mut app, &mut ui, &settle);
+        }
+    }
 
-        // Stage the two files (directories sort first, so rows 1 and 2).
-        app.state.select_visible(1);
-        app.row_clicked(1, "a.txt");
-        app.row_clicked(2, "b.txt");
-
-        trigger_accept(&mut app);
-
+    fn accepted_names(app: &UiApp) -> Vec<String> {
         let result = app
             .chooser
             .as_ref()
             .and_then(|c| c.result.clone())
             .expect("a response must be produced");
         match result {
-            arca_engine::chooser::FileChooserResponse::Selected { paths, .. } => {
-                let names: Vec<String> = paths
-                    .iter()
-                    .map(|p| {
-                        p.to_path_buf()
-                            .file_name()
-                            .unwrap()
-                            .to_string_lossy()
-                            .into_owned()
-                    })
-                    .collect();
-                assert_eq!(names, vec!["a.txt", "b.txt"], "both staged paths return");
-            }
+            arca_engine::chooser::FileChooserResponse::Selected { paths, .. } => paths
+                .iter()
+                .map(|p| {
+                    p.to_path_buf()
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect(),
             other => panic!("expected a selection, got {other:?}"),
         }
     }
 
-    /// Double-clicking accepts the *whole* staged selection in multiple
-    /// mode — the fast path must not silently discard the other rows the
-    /// user had already clicked.
+    /// Plain clicks replace the selection (WYSIWYG), never silently staging
+    /// previously clicked files.
     #[test]
-    fn chooser_double_click_accepts_the_staged_selection() {
+    fn chooser_multiple_plain_click_replaces_selection() {
         let (_dir, mut app) = fixture_two_files();
         let mut ui = optics_ui::Ui::headless().expect("headless ui");
-        let request = arca_engine::chooser::FileChooserRequest {
-            mode: arca_engine::chooser::FileChooserMode::OpenFile,
-            app_id: "io.arca.Test".into(),
-            title: "Pick files".into(),
-            accept_label: None,
-            modal: true,
-            parent_window: None,
-            multiple: true,
-            current_folder: None,
-            current_name: None,
-            current_file: None,
-            filters: Vec::new(),
-            current_filter: None,
-            choices: Vec::new(),
-            files: Vec::new(),
-        };
-        app.chooser = Some(ChooserState::new(request));
+        let settle = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
+        app.chooser = Some(ChooserState::new(open_request(
+            FileChooserMode::OpenFile,
+            true,
+        )));
+        frame(&mut app, &mut ui, &settle);
+
+        // Plain-click a.txt then b.txt: only b.txt stays highlighted and submitted.
+        app.row_clicked(1, "a.txt");
+        app.row_clicked(2, "b.txt");
+        assert_eq!(app.state.selected_count(), 1);
+        assert!(app.state.is_selected(2));
+
+        trigger_accept(&mut app);
+        assert_eq!(accepted_names(&app), vec!["b.txt"]);
+    }
+
+    /// `Ctrl+Click` toggles individual files in `OpenFile { multiple: true }`,
+    /// and Accept returns every highlighted file.
+    #[test]
+    fn chooser_multiple_ctrl_click_submits_all_selected_files() {
+        let (_dir, mut app) = fixture_two_files();
+        let mut ui = optics_ui::Ui::headless().expect("headless ui");
+        let settle = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
+        app.chooser = Some(ChooserState::new(open_request(
+            FileChooserMode::OpenFile,
+            true,
+        )));
+        frame(&mut app, &mut ui, &settle);
+
+        app.row_clicked(1, "a.txt");
+        app.mods = optics_ui::mods::CTRL;
+        app.row_clicked(2, "b.txt");
+        app.mods = 0;
+
+        assert_eq!(app.state.selected_count(), 2);
+        trigger_accept(&mut app);
+        assert_eq!(accepted_names(&app), vec!["a.txt", "b.txt"]);
+    }
+
+    /// `Shift+Click` range-selects from the anchor and submits every file in
+    /// the range, while `Ctrl+Shift+Click` adds a second range without dropping
+    /// earlier non-contiguous files.
+    #[test]
+    fn chooser_multiple_shift_and_ctrl_shift_click_submit_ranges() {
+        let (dir, mut app) = fixture_two_files();
+        std::fs::write(dir.join("c.txt"), b"c").unwrap();
+        std::fs::write(dir.join("d.txt"), b"d").unwrap();
+        app.state.refresh();
+        // Visible rows: 0=sub/, 1=a.txt, 2=b.txt, 3=c.txt, 4=d.txt
+        let mut ui = optics_ui::Ui::headless().expect("headless ui");
+        let settle = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
+        app.chooser = Some(ChooserState::new(open_request(
+            FileChooserMode::OpenFile,
+            true,
+        )));
+        frame(&mut app, &mut ui, &settle);
+
+        // Select a.txt (row 1), Ctrl+Click c.txt (row 3, moves anchor), Ctrl+Shift+Click d.txt (row 4).
+        app.row_clicked(1, "a.txt");
+        app.mods = optics_ui::mods::CTRL;
+        app.row_clicked(3, "c.txt");
+        app.mods = optics_ui::mods::CTRL | optics_ui::mods::SHIFT;
+        app.row_clicked(4, "d.txt");
+        app.mods = 0;
+
+        assert_eq!(app.state.selected_count(), 3);
+        trigger_accept(&mut app);
+        assert_eq!(accepted_names(&app), vec!["a.txt", "c.txt", "d.txt"]);
+    }
+
+    /// `Shift+Arrow` (including Grid `Shift+Right`) and `Ctrl+A` both feed the
+    /// unified `AppState` selection, and `OpenFile` strips directories when
+    /// accepting a mixed selection.
+    #[test]
+    fn chooser_multiple_ctrl_a_and_shift_arrow_exclude_directories() {
+        let (_dir, mut app) = fixture_two_files();
+        let mut ui = optics_ui::Ui::headless().expect("headless ui");
+        let settle = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
+        app.chooser = Some(ChooserState::new(open_request(
+            FileChooserMode::OpenFile,
+            true,
+        )));
+        frame(&mut app, &mut ui, &settle);
+
+        // Ctrl+A selects sub/, a.txt, b.txt.
+        let mut ctrl_a = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
+        ctrl_a.set_mods(optics_ui::mods::CTRL);
+        ctrl_a.push_key('a' as i32, true, false);
+        frame(&mut app, &mut ui, &ctrl_a);
+        assert_eq!(app.state.selected_count(), 3);
+
+        // Accept returns only the two files, never the folder.
+        trigger_accept(&mut app);
+        assert_eq!(accepted_names(&app), vec!["a.txt", "b.txt"]);
+    }
+
+    /// `Shift+Right` in Grid view extends the selection horizontally.
+    #[test]
+    fn chooser_multiple_grid_shift_right_extends_selection() {
+        let (_dir, mut app) = fixture_two_files();
+        app.state.view_mode = arca_engine::ViewMode::Grid;
+        let mut ui = optics_ui::Ui::headless().expect("headless ui");
+        let settle = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
+        app.chooser = Some(ChooserState::new(open_request(
+            FileChooserMode::OpenFile,
+            true,
+        )));
+        frame(&mut app, &mut ui, &settle);
+
+        // Start on a.txt (row 1), Shift+Right extends to b.txt (row 2).
+        app.state.select_visible(1);
+        let mut shift_right = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
+        shift_right.set_mods(optics_ui::mods::SHIFT);
+        shift_right.push_key(optics_ui::key::RIGHT, true, false);
+        frame(&mut app, &mut ui, &shift_right);
+
+        assert_eq!(app.state.selected_count(), 2);
+        trigger_accept(&mut app);
+        assert_eq!(accepted_names(&app), vec!["a.txt", "b.txt"]);
+    }
+
+    /// Double-clicking a file in `OpenFile` accepts that file immediately.
+    #[test]
+    fn chooser_double_click_accepts_clicked_file() {
+        let (_dir, mut app) = fixture_two_files();
+        let mut ui = optics_ui::Ui::headless().expect("headless ui");
+        app.chooser = Some(ChooserState::new(open_request(
+            FileChooserMode::OpenFile,
+            true,
+        )));
         frame(
             &mut app,
             &mut ui,
             &optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0),
         );
 
-        // Stage both files, then double-click the second one.
-        app.row_clicked(1, "a.txt");
         app.row_clicked(2, "b.txt");
         app.row_clicked(2, "b.txt");
 
-        let result = app
-            .chooser
-            .as_ref()
-            .and_then(|chooser| chooser.result.clone())
-            .expect("a double-click must accept");
-        match result {
-            arca_engine::chooser::FileChooserResponse::Selected { paths, .. } => {
-                assert_eq!(
-                    paths.len(),
-                    2,
-                    "double-click must accept every staged path, got {paths:?}"
-                );
-            }
-            other => panic!("expected a selection, got {other:?}"),
-        }
+        assert_eq!(accepted_names(&app), vec!["b.txt"]);
     }
 
-    /// The same request with `multiple: false` must never return more than
-    /// one path, even if several rows carry a highlight.
+    /// `OpenDirectory { multiple: true }` accepts every selected folder via
+    /// `Ctrl+Click` / `Shift+Click`, and falls back to `cwd` when no folder is
+    /// selected.
     #[test]
-    fn chooser_single_returns_only_the_cursor() {
-        let (_dir, mut app) = fixture();
+    fn chooser_multiple_directories_submits_every_selected_folder() {
+        let (dir, mut app) = fixture_two_files();
+        std::fs::create_dir(dir.join("sub2")).unwrap();
+        app.state.refresh();
+        // Visible rows: 0=sub/, 1=sub2/, 2=a.txt, 3=b.txt
         let mut ui = optics_ui::Ui::headless().expect("headless ui");
         let settle = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
-        let request = arca_engine::chooser::FileChooserRequest {
-            mode: arca_engine::chooser::FileChooserMode::OpenFile,
-            app_id: "io.arca.Test".into(),
-            title: "Pick one".into(),
-            accept_label: None,
-            modal: true,
-            parent_window: None,
-            multiple: false,
-            current_folder: None,
-            current_name: None,
-            current_file: None,
-            filters: Vec::new(),
-            current_filter: None,
-            choices: Vec::new(),
-            files: Vec::new(),
-        };
-        app.chooser = Some(ChooserState::new(request));
-        app.state.select_all();
-        app.state.select_visible(1);
+        app.chooser = Some(ChooserState::new(open_request(
+            FileChooserMode::OpenDirectory,
+            true,
+        )));
         frame(&mut app, &mut ui, &settle);
 
-        trigger_accept(&mut app);
+        app.row_clicked(0, "sub");
+        app.mods = optics_ui::mods::SHIFT;
+        app.row_clicked(1, "sub2");
+        app.mods = 0;
 
-        let result = app
-            .chooser
-            .as_ref()
-            .and_then(|c| c.result.clone())
-            .expect("a response must be produced");
-        match result {
-            arca_engine::chooser::FileChooserResponse::Selected { paths, .. } => {
-                assert_eq!(paths.len(), 1, "single mode must return exactly one path");
-                assert!(paths[0].to_path_buf().ends_with("a.txt"));
-            }
-            other => panic!("expected a selection, got {other:?}"),
-        }
+        trigger_accept(&mut app);
+        assert_eq!(accepted_names(&app), vec!["sub", "sub2"]);
+    }
+
+    /// Single-select choosers (`multiple: false`) clamp `Ctrl+Click`,
+    /// `Shift+Click`, `Shift+Arrow`, and disable `Ctrl+A` so visual selection
+    /// and submitted paths never exceed one item.
+    #[test]
+    fn chooser_single_clamps_multi_select_gestures() {
+        let (_dir, mut app) = fixture_two_files();
+        let mut ui = optics_ui::Ui::headless().expect("headless ui");
+        let settle = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
+        app.chooser = Some(ChooserState::new(open_request(
+            FileChooserMode::OpenFile,
+            false,
+        )));
+        frame(&mut app, &mut ui, &settle);
+
+        app.row_clicked(1, "a.txt");
+        app.mods = optics_ui::mods::CTRL;
+        app.row_clicked(2, "b.txt");
+        assert_eq!(app.state.selected_count(), 1, "Ctrl+Click clamped");
+
+        app.mods = optics_ui::mods::SHIFT;
+        app.row_clicked(1, "a.txt");
+        app.mods = 0;
+        assert_eq!(app.state.selected_count(), 1, "Shift+Click clamped");
+
+        // Ctrl+A must be a no-op in single-select chooser.
+        let mut ctrl_a = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
+        ctrl_a.set_mods(optics_ui::mods::CTRL);
+        ctrl_a.push_key('a' as i32, true, false);
+        frame(&mut app, &mut ui, &ctrl_a);
+        assert_eq!(
+            app.state.selected_count(),
+            1,
+            "Ctrl+A disabled in single mode"
+        );
+
+        trigger_accept(&mut app);
+        assert_eq!(accepted_names(&app), vec!["a.txt"]);
+    }
+
+    /// Miller view active column routes `Ctrl+Click` and `Shift+Click` through
+    /// the unified selection model.
+    #[test]
+    fn chooser_multiple_works_in_miller_view() {
+        let (_dir, mut app) = fixture_two_files();
+        app.state.view_mode = arca_engine::ViewMode::Miller;
+        let mut ui = optics_ui::Ui::headless().expect("headless ui");
+        let settle = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
+        app.chooser = Some(ChooserState::new(open_request(
+            FileChooserMode::OpenFile,
+            true,
+        )));
+        frame(&mut app, &mut ui, &settle);
+
+        let cwd = app.state.cwd().to_string();
+        app.miller_clicked(&cwd, "a.txt", Some(1));
+        app.mods = optics_ui::mods::CTRL;
+        app.miller_clicked(&cwd, "b.txt", Some(2));
+        app.mods = 0;
+
+        assert_eq!(app.state.selected_count(), 2);
+        trigger_accept(&mut app);
+        assert_eq!(accepted_names(&app), vec!["a.txt", "b.txt"]);
+    }
+
+    /// Pressing `Right` in Miller view while a file is focused in Chooser mode
+    /// must never launch an external application; on a directory it descends.
+    #[test]
+    fn chooser_miller_right_arrow_descends_folders_never_launches_files() {
+        let (_dir, mut app) = fixture_two_files();
+        app.state.view_mode = arca_engine::ViewMode::Miller;
+        let mut ui = optics_ui::Ui::headless().expect("headless ui");
+        let settle = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
+        app.chooser = Some(ChooserState::new(open_request(
+            FileChooserMode::OpenFile,
+            false,
+        )));
+        frame(&mut app, &mut ui, &settle);
+
+        // Select a.txt (row 1) and press Right: must NOT request an activation token or close chooser.
+        app.state.select_visible(1);
+        let mut right = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
+        right.push_key(optics_ui::key::RIGHT, true, false);
+        frame(&mut app, &mut ui, &right);
+        assert_eq!(
+            app.activation_token_requests, 0,
+            "chooser must never launch a file on Miller Right arrow"
+        );
+        assert!(!app.chooser.as_ref().unwrap().done);
+
+        // Select sub/ (row 0) and press Right: descends into sub/.
+        app.state.select_visible(0);
+        frame(&mut app, &mut ui, &right);
+        assert!(
+            app.state.cwd().ends_with("sub"),
+            "Miller Right arrow on a folder should descend into it"
+        );
     }
 
     #[test]

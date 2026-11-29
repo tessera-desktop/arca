@@ -12,7 +12,7 @@ use arca_engine::config::ThemeMode;
 use optics_ui::patterns::{MenuItem, popup_menu};
 use optics_ui::{Align, CornerRadii, Frame, LayoutOpts, PlaceMode, PlaceOpts, Rect};
 
-use crate::app::{CTX_MENU_ID, SETTINGS_MENU_ID, SIDEBAR_MENU_ID, UiApp};
+use crate::app::{CTX_MENU_ID, SETTINGS_MENU_ID, SIDEBAR_MENU_ID, UiApp, VOLUME_MENU_ID};
 use crate::icons::ids;
 use crate::theme::Tones;
 
@@ -25,12 +25,13 @@ fn popover_opts(tones: &Tones, anchor: Rect) -> PlaceOpts {
         rect: anchor,
         layout: LayoutOpts {
             gap: 2.0,
-            pad: 6.0,
+            padding: optics_ui::Insets::all(6.0),
             cross: Align::Stretch,
             bg: tones.popover,
             border: tones.popover_border,
             border_width: 1.0,
             corner_radii: CornerRadii::uniform(10.0),
+            shadow: tones.popover_shadow,
             min_width: 180.0,
             ..Default::default()
         },
@@ -321,6 +322,102 @@ pub(crate) fn build_sidebar_menu(app: &mut UiApp, f: &mut Frame, _tones: &Tones)
         app.sidebar_menu = Some(menu);
     } else {
         app.sidebar_menu = None;
+    }
+}
+
+/// Context menu for a removable volume row: mount, and the safe way to take a
+/// stick back out.
+pub(crate) fn build_volume_menu(app: &mut UiApp, f: &mut Frame, _tones: &Tones) {
+    let icons = app.icons;
+    let Some(mut menu) = app.volume_menu.take() else {
+        return;
+    };
+    if !ensure_open(f, VOLUME_MENU_ID, &mut menu.opened) {
+        return;
+    }
+
+    enum Action {
+        None,
+        Mount,
+        Unmount,
+        Eject,
+        Open,
+    }
+
+    let volume = app
+        .state
+        .volumes
+        .iter()
+        .find(|volume| volume.device == menu.device)
+        .cloned();
+    let Some(volume) = volume else {
+        // The stick was pulled while the menu was open.
+        f.place_close(VOLUME_MENU_ID);
+        app.volume_menu = None;
+        return;
+    };
+
+    let mut items = Vec::new();
+    let mut actions = Vec::new();
+    // Without udisks2 nothing can be mounted or released; say so instead of
+    // offering an item that can only fail.
+    let can_manage = app.state.can_manage_volumes();
+
+    if volume.is_mounted() {
+        items.push(MenuItem::new("Open").icon(icons.id(ids::Folder)));
+        actions.push(Action::Open);
+        if can_manage {
+            items.push(MenuItem::separator());
+            actions.push(Action::None);
+            items.push(MenuItem::new("Unmount").icon(icons.id(ids::Eject)));
+            actions.push(Action::Unmount);
+            items.push(MenuItem::new("Eject").icon(icons.id(ids::Eject)));
+            actions.push(Action::Eject);
+        }
+    } else if can_manage {
+        items.push(MenuItem::new("Mount").icon(icons.id(ids::Usb)));
+        actions.push(Action::Mount);
+    }
+
+    if !can_manage {
+        items.push(MenuItem::separator());
+        actions.push(Action::None);
+        items.push(MenuItem::new("Install udisks2 to mount media"));
+        actions.push(Action::None);
+    }
+
+    let activated = popup_menu(f, VOLUME_MENU_ID, menu.anchor, &items);
+
+    if let Some(index) = activated {
+        match actions.get(index) {
+            Some(Action::Open) => {
+                if let Some(mount_point) = &volume.mount_point {
+                    let path = mount_point.to_string_lossy().into_owned();
+                    if app.navigate_to(&path) {
+                        app.location.set(&path);
+                        app.location_focused = false;
+                        app.location_focused_now = false;
+                        app.location_completion = None;
+                    }
+                }
+            }
+            Some(Action::Mount) => app.open_volume(&volume.device),
+            Some(Action::Unmount) => {
+                app.state
+                    .begin_volume_op(&volume.device, arca_engine::VolumeOp::Unmount);
+            }
+            Some(Action::Eject) => {
+                app.state
+                    .begin_volume_op(&volume.device, arca_engine::VolumeOp::Eject);
+            }
+            _ => {}
+        }
+        f.place_close(VOLUME_MENU_ID);
+        app.volume_menu = None;
+    } else if f.place_is_open(VOLUME_MENU_ID) {
+        app.volume_menu = Some(menu);
+    } else {
+        app.volume_menu = None;
     }
 }
 

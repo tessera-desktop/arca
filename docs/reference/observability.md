@@ -91,6 +91,8 @@ overflow. Quantiles report the bucket bound, capped at the observed maximum.
 | `ui.thumb_upload` | UI | One thumbnail texture upload. |
 | `thumb.decode` | worker | One thumbnail decode (cache read-through). |
 | `io.job` | worker | One copy/move job. |
+| `devices.scan` | worker | One poll of the removable-device tree (hotplug detection). |
+| `devices.op` | worker | One mount/unmount/eject D-Bus round trip to `org.freedesktop.UDisks2`. |
 | `launch.open` | UI | Launching a file with its default application. |
 
 A span on the UI thread over **100 ms** logs under `arca::apm` and raises
@@ -105,6 +107,8 @@ A span on the UI thread over **100 ms** logs under `arca::apm` and raises
 | `ui.slow_operations` | UI spans over budget. |
 | `fs.watch.events` / `fs.watch.overflows` | Watcher-driven refreshes; inotify queue overflows. |
 | `io.jobs_completed` / `io.jobs_failed` / `io.bytes` | Transfer outcomes and volume. |
+| `devices.scan_changed` | Hotplug snapshots that differed from the previous poll (plugged in, unplugged, mounted, unmounted). |
+| `devices.mounted` / `devices.unmounted` / `devices.ejected` | Removable-volume operations initiated from the UI or by auto-mount. |
 | `thumb.decoded` / `thumb.unavailable` / `thumb.panics` | Thumbnail decode outcomes. |
 | `ui.thumb_upload_deferred` | Decoded thumbnails left for a later frame because the per-frame upload budget (4 ms) was spent. |
 | `log.errors` / `log.warnings` / `log.write_failures` | Logger activity. |

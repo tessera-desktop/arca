@@ -10,6 +10,8 @@ goals with Arca.
   paths, traverse history, filter listings, and manage tabs and bookmarks.
 - [How to Manage Files and Use Trash](file-operations-and-trash.md) — Create
   folders, inline rename, copy/cut/paste, move to trash, and restore files.
+- [How to Use Removable Volumes](removable-volumes.md) — Plug in a USB stick or
+  SD card, browse it without root, and unmount or eject it safely.
 
 ### Inspection & Previews
 - [How to Use Quick Look Preview](use-quick-look-preview.md) — Preview images,

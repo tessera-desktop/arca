@@ -3,7 +3,7 @@
 //! companion application for the tessera desktop, so both colour schemes read
 //! as the same product while remaining contrast-safe.
 
-use optics_ui::{Align, Color, CornerRadii, Frame, LabelOpts, LayoutOpts, Theme};
+use optics_ui::{Align, Color, CornerRadii, Frame, LabelOpts, LayoutOpts, Shadow, Theme};
 
 #[derive(Clone, Copy)]
 pub struct Tones {
@@ -20,6 +20,12 @@ pub struct Tones {
     pub preview_well: Color,
     pub popover: Color,
     pub popover_border: Color,
+    /// Subtle hairline for single-edge chrome dividers (`BorderEdges`).
+    pub divider: Color,
+    /// Analytic drop shadow for floating menus and dropdowns (Optics ADR-0180).
+    pub popover_shadow: Shadow,
+    /// Deeper analytic drop shadow for modal dialogs and Quick Look (Optics ADR-0180).
+    pub modal_shadow: Shadow,
     pub scrim: Color,
     pub input_bg: Color,
     /// File-name text on a content surface at rest.
@@ -64,6 +70,9 @@ impl Tones {
                 // Deep translucent dark slate in dark mode with crisp contrast.
                 popover: Color::rgba(24, 28, 40, 235),
                 popover_border: Color::rgba(255, 255, 255, 42),
+                divider: Color::rgba(255, 255, 255, 22),
+                popover_shadow: Shadow::new(0.0, 6.0, 18.0, 0.0, Color::rgba(0, 0, 0, 110)),
+                modal_shadow: Shadow::new(0.0, 12.0, 32.0, 0.0, Color::rgba(0, 0, 0, 140)),
                 scrim: Color::rgba(8, 10, 18, 118),
                 input_bg: if surface_sunken.a() > 0 {
                     surface_sunken
@@ -98,6 +107,9 @@ impl Tones {
                 preview_well: Color::rgba(237, 240, 246, 255),
                 popover: Color::rgba(250, 251, 253, 216),
                 popover_border: Color::rgba(28, 32, 44, 30),
+                divider: Color::rgba(28, 32, 44, 20),
+                popover_shadow: Shadow::new(0.0, 6.0, 16.0, 0.0, Color::rgba(15, 20, 35, 38)),
+                modal_shadow: Shadow::new(0.0, 12.0, 28.0, 0.0, Color::rgba(15, 20, 35, 56)),
                 scrim: Color::rgba(28, 32, 44, 104),
                 input_bg: if surface_sunken.a() > 0 {
                     surface_sunken
@@ -171,18 +183,16 @@ pub fn branded_theme(dark: bool) -> Theme {
 }
 
 pub fn label_colored(frame: &mut Frame, text: &str, color: Color) {
-    let theme = frame.theme();
-    frame.set_theme(theme.with_fg(color));
+    frame.push_style(optics_ui::Style::new().with_fg(color));
     frame.label(text);
-    frame.set_theme(theme);
+    frame.pop_style();
 }
 
 /// Muted/coloured text for fixed-height chrome (status bar, section
 /// headers, list metadata). The compact variant draws vertically centred in
 /// its slot — the regular padded label would overflow small boxes downward.
 pub fn label_colored_sized(frame: &mut Frame, text: &str, size: f32, color: Color) {
-    let theme = frame.theme();
-    frame.set_theme(theme.with_fg(color));
+    frame.push_style(optics_ui::Style::new().with_fg(color));
     frame.label_with(
         text,
         &LabelOpts {
@@ -190,7 +200,22 @@ pub fn label_colored_sized(frame: &mut Frame, text: &str, size: f32, color: Colo
             ..Default::default()
         },
     );
-    frame.set_theme(theme);
+    frame.pop_style();
+}
+
+/// Like [`label_colored_sized`], truncating with post-layout ellipsis when its
+/// flex container narrows (Optics ADR-0180).
+pub fn label_colored_sized_ellipsis(frame: &mut Frame, text: &str, size: f32, color: Color) {
+    frame.push_style(optics_ui::Style::new().with_fg(color));
+    frame.label_with(
+        text,
+        &LabelOpts {
+            size,
+            overflow: optics_ui::TextOverflow::Ellipsis,
+            ..Default::default()
+        },
+    );
+    frame.pop_style();
 }
 
 /// Wrapped label with custom text color and optional pill background.
@@ -204,14 +229,17 @@ pub(crate) fn label_centered_styled(
     bg: Color,
 ) {
     let lines = break_lines(frame, text, size, max_width, max_lines);
-    let theme = frame.theme();
-    frame.set_theme(theme.with_fg(fg));
+    frame.push_style(optics_ui::Style::new().with_fg(fg));
     let has_bg = (bg.raw() & 0xFF000000) != 0;
     frame
         .column()
         .with_opts(&LayoutOpts {
             gap: 2.0,
-            pad: if has_bg { 2.5 } else { 0.0 },
+            padding: if has_bg {
+                optics_ui::Insets::xy(6.0, 2.0)
+            } else {
+                optics_ui::Insets::ZERO
+            },
             bg,
             corner_radii: CornerRadii::uniform(4.0),
             cross: Align::Center,
@@ -228,7 +256,7 @@ pub(crate) fn label_centered_styled(
                 );
             }
         });
-    frame.set_theme(theme);
+    frame.pop_style();
 }
 
 /// Split `text` into at most `max_lines` lines that each fit `max_width`.

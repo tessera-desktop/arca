@@ -17,7 +17,7 @@ pub(crate) fn build_sidebar(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
         .with_opts(&LayoutOpts {
             width: sidebar_w,
             gap: 2.0,
-            pad: 6.0,
+            padding: optics_ui::Insets::all(6.0),
             cross: Align::Stretch,
             bg: tones.sidebar,
             ..Default::default()
@@ -29,7 +29,7 @@ pub(crate) fn build_sidebar(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
                     .column()
                     .with_opts(&LayoutOpts {
                         gap: 2.0,
-                        pad: 2.0,
+                        padding: optics_ui::Insets::all(2.0),
                         cross: Align::Stretch,
                         ..Default::default()
                     })
@@ -115,6 +115,64 @@ pub(crate) fn build_sidebar(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
                             frame.pop_id();
                         }
 
+                        // Removable volumes: what a plugged-in USB stick looks
+                        // like before anything else on the desktop notices it.
+                        // The row is the whole mount workflow — click mounts and
+                        // browses, right-click offers unmount/eject.
+                        let volumes = app.state.volumes.clone();
+                        if !volumes.is_empty() {
+                            frame.size_next(0.0, 6.0);
+                            frame.spacer(6.0);
+                            section_label(frame, tones, "DEVICES");
+                        }
+                        for (index, volume) in volumes.iter().enumerate() {
+                            let v_id = format!("volume-{index}");
+                            frame.push_id(&v_id);
+                            let label = if volume.is_mounted() {
+                                volume.name.clone()
+                            } else {
+                                format!("{} (not mounted)", volume.name)
+                            };
+                            let selected = volume
+                                .mount_point
+                                .as_ref()
+                                .is_some_and(|path| app.state.cwd() == path.to_string_lossy());
+                            let _ = icons.selectable(
+                                frame,
+                                crate::icons::volume_icon(),
+                                &label,
+                                selected,
+                            );
+                            let resp = frame.response();
+                            if resp.clicked {
+                                app.open_volume(&volume.device);
+                            } else if resp.right_clicked {
+                                app.open_volume_menu(&volume.device, resp.rect);
+                            }
+                            // A drop onto a mounted stick must work exactly like
+                            // a drop onto its directory; an unmounted one has no
+                            // directory to receive it yet.
+                            if let Some(mount_point) = &volume.mount_point {
+                                let mount_path = mount_point.to_string_lossy().into_owned();
+                                if let Some(drop) = frame.dnd_drop_target(&v_id, 1)
+                                    && let Some(payload) = drop.payload
+                                {
+                                    app.state.drop_into(
+                                        &payload,
+                                        &mount_path,
+                                        arca_engine::TransferAction::Move,
+                                    );
+                                }
+                                app.drop_targets.push(crate::app::DropTargetZone {
+                                    rect: resp.rect,
+                                    target_path: mount_path,
+                                    is_bookmark_zone: false,
+                                });
+                            }
+                            crate::content::suppress_item_pointer_cursor(frame, resp.hovered);
+                            frame.pop_id();
+                        }
+
                         let drop_id = "sidebar-bookmark-drop-zone";
                         let drop_info = frame.dnd_drop_target(drop_id, 1);
                         if let Some(drop) = &drop_info
@@ -135,7 +193,7 @@ pub(crate) fn build_sidebar(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
                             .id(drop_id)
                             .with_opts(&LayoutOpts {
                                 height: 28.0,
-                                pad: 4.0,
+                                padding: optics_ui::Insets::all(4.0),
                                 gap: 6.0,
                                 cross: Align::Center,
                                 bg: if is_target_hovered {
@@ -196,7 +254,7 @@ fn section_label(frame: &mut Frame, tones: &Tones, title: &str) {
         .row()
         .with_opts(&LayoutOpts {
             height: 18.0,
-            pad: 2.0,
+            padding: optics_ui::Insets::all(2.0),
             cross: Align::Center,
             ..Default::default()
         })
@@ -213,6 +271,175 @@ mod tests {
     //! test lives next to the code it constrains.
 
     use crate::test_support::{fixture, frame};
+
+    #[test]
+    fn sidebar_lists_a_removable_volume_and_opens_it() {
+        let (dir, mut app) = fixture();
+        let stick = dir.path().join("stick");
+        std::fs::create_dir_all(stick.join("photos")).unwrap();
+        std::fs::write(stick.join("photos/holiday.jpg"), b"x").unwrap();
+
+        app.state
+            .set_volume_service(arca_engine::VolumeService::sandboxed(
+                "/nonexistent/sys",
+                "/nonexistent/udev",
+                "/nonexistent/mountinfo",
+            ));
+        app.state.apply_volume_snapshot(vec![arca_engine::Volume {
+            device: "/dev/fake1".into(),
+            name: "stick".into(),
+            fs_type: "exfat".into(),
+            size: 4096,
+            drive_model: "Fake Stick".into(),
+            mount_point: Some(stick.clone()),
+            read_only: false,
+        }]);
+
+        let mut ui = optics_ui::Ui::headless().expect("headless ui");
+        let input = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
+        frame(&mut app, &mut ui, &input);
+
+        // The mounted volume is a drop target for its own directory, so a drag
+        // onto the sidebar row lands in the stick exactly like a drop onto the
+        // mount point would.
+        let mount_path = stick.to_string_lossy().into_owned();
+        assert!(
+            app.drop_targets
+                .iter()
+                .any(|target| target.target_path == mount_path),
+            "a mounted volume must be a drop target"
+        );
+
+        app.open_volume("/dev/fake1");
+        frame(&mut app, &mut ui, &input);
+        assert_eq!(app.state.cwd(), mount_path);
+    }
+
+    #[test]
+    fn sidebar_marks_an_unmounted_volume_and_mounts_on_click() {
+        use arca_engine::dbus::{
+            Encoder, HeaderFields, MESSAGE_METHOD_RETURN, accept_external_auth, read_message,
+            write_message,
+        };
+        use std::os::unix::net::{UnixListener, UnixStream};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (dir, mut app) = fixture();
+        let stick = dir.path().join("stick");
+        std::fs::create_dir_all(&stick).unwrap();
+
+        let sock = dir.path().join("bus.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_server = Arc::clone(&stop);
+        let mount_path = stick.to_string_lossy().into_owned();
+        let server = std::thread::spawn(move || {
+            while !stop_server.load(Ordering::SeqCst) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                if stop_server.load(Ordering::SeqCst) {
+                    break;
+                }
+                if accept_external_auth(&mut stream).is_err() {
+                    continue;
+                }
+                let mut serial = 1u32;
+                while let Ok(msg) = read_message(&mut stream) {
+                    let member = msg.fields.member.as_deref().unwrap_or("");
+                    let mut body = Encoder::new();
+                    let sig = match member {
+                        "Hello" => {
+                            body.write_string(":1.9");
+                            "s"
+                        }
+                        "ResolveDevice" => {
+                            body.write_string_array(&[
+                                "/org/freedesktop/UDisks2/block_devices/fake1",
+                            ]);
+                            "ao"
+                        }
+                        "Mount" => {
+                            body.write_string(&mount_path);
+                            "s"
+                        }
+                        _ => break,
+                    };
+                    let _ = write_message(
+                        &mut stream,
+                        MESSAGE_METHOD_RETURN,
+                        0,
+                        serial,
+                        &HeaderFields {
+                            reply_serial: Some(msg.serial),
+                            signature: Some(sig.into()),
+                            ..HeaderFields::default()
+                        },
+                        &body.into_bytes(),
+                    );
+                    serial += 1;
+                }
+            }
+        });
+
+        app.state.set_volume_service(
+            arca_engine::VolumeService::sandboxed(
+                "/nonexistent/sys",
+                "/nonexistent/udev",
+                "/nonexistent/mountinfo",
+            )
+            .with_dbus_socket(&sock),
+        );
+        app.state.apply_volume_snapshot(vec![arca_engine::Volume {
+            device: "/dev/fake1".into(),
+            name: "stick".into(),
+            fs_type: "exfat".into(),
+            size: 4096,
+            drive_model: String::new(),
+            mount_point: None,
+            read_only: false,
+        }]);
+
+        let mut ui = optics_ui::Ui::headless().expect("headless ui");
+        let input = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
+        frame(&mut app, &mut ui, &input);
+
+        // An unmounted volume has no directory to receive a drop.
+        assert!(
+            !app.drop_targets
+                .iter()
+                .any(|target| target.target_path.ends_with("/stick"))
+        );
+
+        app.open_volume("/dev/fake1");
+        let start = std::time::Instant::now();
+        while app.state.is_managing_volume() {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(5),
+                "mount did not finish"
+            );
+            frame(&mut app, &mut ui, &input);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        // The click remembers where it was headed: once the mount lands, the
+        // listing opens there without a second click.
+        app.state.apply_volume_snapshot(vec![arca_engine::Volume {
+            device: "/dev/fake1".into(),
+            name: "stick".into(),
+            fs_type: "exfat".into(),
+            size: 4096,
+            drive_model: String::new(),
+            mount_point: Some(stick.clone()),
+            read_only: false,
+        }]);
+        frame(&mut app, &mut ui, &input);
+        assert_eq!(app.state.cwd(), stick.to_string_lossy());
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = UnixStream::connect(&sock);
+        server.join().unwrap();
+    }
 
     #[test]
     fn drag_and_drop_to_bookmark_and_folder() {

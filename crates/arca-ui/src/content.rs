@@ -184,7 +184,7 @@ pub(crate) fn build_content(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
         .with_opts(&LayoutOpts {
             flex: 1.0,
             gap: 8.0,
-            pad: 12.0,
+            padding: optics_ui::Insets::all(12.0),
             cross: Align::Stretch,
             bg: tones.content,
             ..Default::default()
@@ -264,7 +264,7 @@ fn build_grid(app: &mut UiApp, frame: &mut Frame, tones: &Tones, visible: &[usiz
             .column()
             .with_opts(&LayoutOpts {
                 gap: GRID_GAP,
-                pad: 4.0,
+                padding: optics_ui::Insets::all(4.0),
                 cross: Align::Stretch,
                 ..Default::default()
             })
@@ -380,7 +380,7 @@ fn build_grid_card(
         width: card_width,
         height: card_height,
         gap: 0.0,
-        pad: GRID_CARD_PAD,
+        padding: optics_ui::Insets::all(GRID_CARD_PAD),
         cross: Align::Start,
         bg: card_bg,
         border: card_border,
@@ -429,11 +429,10 @@ fn build_grid_card(
 
     // Suppress optics-ui's automatic pressable card hover/active wash and focus border so the
     // grid item follows native desktop canvas conventions (no flashing gray cards, no focus border).
-    let prev_theme = frame.theme();
-    frame.set_theme(
-        prev_theme
-            .with_hover(Color::TRANSPARENT)
-            .with_active(Color::TRANSPARENT)
+    frame.push_style(
+        optics_ui::Style::new()
+            .with_bg_hover(Color::TRANSPARENT)
+            .with_bg_pressed(Color::TRANSPARENT)
             .with_accent(Color::TRANSPARENT),
     );
 
@@ -474,7 +473,7 @@ fn build_grid_card(
                 });
         });
 
-    frame.set_theme(prev_theme);
+    frame.pop_style();
     if response.hovered {
         app.next_hovered_grid_index = Some(visible_index);
     }
@@ -532,7 +531,7 @@ fn build_list(app: &mut UiApp, frame: &mut Frame, tones: &Tones, visible: &[usiz
             .column()
             .with_opts(&LayoutOpts {
                 gap: 2.0,
-                pad: 2.0,
+                padding: optics_ui::Insets::all(2.0),
                 cross: Align::Stretch,
                 ..Default::default()
             })
@@ -585,7 +584,7 @@ fn build_list_header(app: &mut UiApp, frame: &mut Frame, tones: &Tones, trailing
             // scroll-geometry insets (2 px scroll pad, scrollbar gutter) land
             // exactly instead of being shifted by inter-child gaps.
             gap: 0.0,
-            pad: 7.0,
+            padding: optics_ui::Insets::all(7.0),
             cross: Align::Center,
             bg: tones.card,
             corner_radii: CornerRadii::uniform(7.0),
@@ -668,7 +667,7 @@ fn build_list_row(
     let options = LayoutOpts {
         height: 42.0,
         gap: 10.0,
-        pad: 7.0,
+        padding: optics_ui::Insets::all(7.0),
         cross: Align::Center,
         bg: if drop_hovered || selected {
             tones.selected
@@ -711,11 +710,10 @@ fn build_list_row(
         return;
     }
 
-    let prev_theme = frame.theme();
-    frame.set_theme(
-        prev_theme
-            .with_hover(Color::TRANSPARENT)
-            .with_active(Color::TRANSPARENT)
+    frame.push_style(
+        optics_ui::Style::new()
+            .with_bg_hover(Color::TRANSPARENT)
+            .with_bg_pressed(Color::TRANSPARENT)
             .with_accent(Color::TRANSPARENT),
     );
 
@@ -731,13 +729,14 @@ fn build_list_row(
                 &entry.name,
                 &LabelOpts {
                     size: font_size,
+                    overflow: optics_ui::TextOverflow::Ellipsis,
                     ..Default::default()
                 },
             );
             metadata_label(frame, tones, &size, 86.0);
             metadata_label(frame, tones, &modified, 124.0);
         });
-    frame.set_theme(prev_theme);
+    frame.pop_style();
     let dnd_payload = drag_payload(app, selected, &full_path);
     frame.dnd_source(&entry.name, &dnd_payload, DND_ACTIONS);
     if is_dragged {
@@ -832,7 +831,7 @@ fn build_miller(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
             .row()
             .with_opts(&LayoutOpts {
                 gap: MILLER_GAP,
-                pad: 2.0,
+                padding: optics_ui::Insets::all(2.0),
                 cross: Align::Stretch,
                 ..Default::default()
             })
@@ -853,7 +852,7 @@ fn build_miller(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
                             height: column_height,
                             min_height: 280.0,
                             gap: 3.0,
-                            pad: 7.0,
+                            padding: optics_ui::Insets::all(7.0),
                             cross: Align::Stretch,
                             bg: if current { tones.card } else { tones.content },
                             corner_radii: CornerRadii::uniform(9.0),
@@ -977,7 +976,7 @@ fn miller_note(frame: &mut Frame, tones: &Tones, text: &str) {
         .row()
         .with_opts(&LayoutOpts {
             height: 28.0,
-            pad: 8.0,
+            padding: optics_ui::Insets::all(8.0),
             cross: Align::Center,
             ..Default::default()
         })
@@ -991,7 +990,7 @@ fn miller_file_details(app: &mut UiApp, frame: &mut Frame, tones: &Tones, entry:
         .column()
         .with_opts(&LayoutOpts {
             gap: 10.0,
-            pad: 12.0,
+            padding: optics_ui::Insets::all(12.0),
             cross: Align::Center,
             ..Default::default()
         })
@@ -1061,6 +1060,10 @@ fn miller_list(
                         None => (row, None),
                     };
                     if let Some(entry) = entries.get(entry_index) {
+                        let row_selected = match visible_index {
+                            Some(v_idx) => app.state.is_selected(v_idx),
+                            None => selected == Some(entry_index),
+                        };
                         miller_row(
                             app,
                             frame,
@@ -1069,7 +1072,7 @@ fn miller_list(
                             entry,
                             visible.is_some(),
                             visible_index,
-                            selected == Some(entry_index),
+                            row_selected,
                         );
                     }
                 }
@@ -1100,7 +1103,7 @@ fn miller_row(
     let options = LayoutOpts {
         height: 36.0,
         gap: 7.0,
-        pad: 6.0,
+        padding: optics_ui::Insets::all(6.0),
         cross: Align::Center,
         bg: if selected {
             tones.selected
@@ -1112,11 +1115,10 @@ fn miller_row(
     };
     frame.push_id(&entry.name);
     let miller_id = format!("miller-{}-{}", directory, entry.name);
-    let prev_theme = frame.theme();
-    frame.set_theme(
-        prev_theme
-            .with_hover(Color::TRANSPARENT)
-            .with_active(Color::TRANSPARENT)
+    frame.push_style(
+        optics_ui::Style::new()
+            .with_bg_hover(Color::TRANSPARENT)
+            .with_bg_pressed(Color::TRANSPARENT)
             .with_accent(Color::TRANSPARENT),
     );
     let (response, ()) = frame
@@ -1131,6 +1133,7 @@ fn miller_row(
                 &entry.name,
                 &LabelOpts {
                     size: font_size,
+                    overflow: optics_ui::TextOverflow::Ellipsis,
                     ..Default::default()
                 },
             );
@@ -1138,10 +1141,10 @@ fn miller_row(
                 icons.icon(frame, ids::ChevronRight, 13.0);
             }
         });
-    frame.set_theme(prev_theme);
+    frame.pop_style();
     frame.pop_id();
     if response.clicked {
-        app.miller_clicked(directory, &entry.name);
+        app.miller_clicked(directory, &entry.name, visible_index);
     } else if response.right_clicked
         && current
         && let Some(index) = visible_index
@@ -1165,7 +1168,7 @@ fn miller_header(frame: &mut Frame, icons: &IconSet, tones: &Tones, path: &str, 
             gap: 7.0,
             // 8 + 15 + 7 lands the title at the same inset as the rows'
             // labels (pad 6 + icon 17 + gap 7).
-            pad: 8.0,
+            padding: optics_ui::Insets::all(8.0),
             cross: Align::Center,
             bg: if current { tones.selected } else { tones.card },
             corner_radii: CornerRadii::uniform(6.0),
@@ -1182,10 +1185,12 @@ fn miller_header(frame: &mut Frame, icons: &IconSet, tones: &Tones, path: &str, 
             } else {
                 frame.theme().font_size()
             };
+            frame.flex(1.0);
             frame.label_with(
                 &name,
                 &LabelOpts {
                     size,
+                    overflow: optics_ui::TextOverflow::Ellipsis,
                     ..Default::default()
                 },
             );
@@ -1269,17 +1274,15 @@ fn sort_cell(
         width,
         height: 22.0,
         gap: 4.0,
-        pad: 0.0,
         cross: Align::Center,
         corner_radii: CornerRadii::uniform(6.0),
         ..Default::default()
     };
     let sort_id = format!("sort-{label}");
-    let prev_theme = frame.theme();
-    frame.set_theme(
-        prev_theme
-            .with_hover(Color::TRANSPARENT)
-            .with_active(Color::TRANSPARENT)
+    frame.push_style(
+        optics_ui::Style::new()
+            .with_bg_hover(Color::TRANSPARENT)
+            .with_bg_pressed(Color::TRANSPARENT)
             .with_accent(Color::TRANSPARENT),
     );
     let (response, ()) = frame
@@ -1302,7 +1305,7 @@ fn sort_cell(
                 icons.icon(frame, icon, 12.0);
             }
         });
-    frame.set_theme(prev_theme);
+    frame.pop_style();
     suppress_item_pointer_cursor(frame, response.hovered);
     if response.clicked {
         app.state.toggle_sort(key);
@@ -1340,7 +1343,7 @@ fn placeholder(
         .with_opts(&LayoutOpts {
             flex: 1.0,
             gap: 14.0,
-            pad: 40.0,
+            padding: optics_ui::Insets::all(40.0),
             cross: Align::Center,
             ..Default::default()
         })

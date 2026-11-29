@@ -77,6 +77,10 @@ pub struct Config {
     pub sort_ascending: bool,
     pub theme: ThemeMode,
     pub view_mode: ViewMode,
+    /// Mount removable filesystems (USB sticks, SD cards) as the session user
+    /// when they appear, through udisks2, instead of leaving them inert until
+    /// the user asks. See [`crate::devices`].
+    pub auto_mount_removable: bool,
     /// User-pinned bookmark paths (fixed home/XDG bookmarks are not stored).
     pub bookmarks: Vec<String>,
 }
@@ -90,6 +94,7 @@ impl Default for Config {
             sort_ascending: true,
             theme: ThemeMode::System,
             view_mode: ViewMode::default(),
+            auto_mount_removable: true,
             bookmarks: Vec::new(),
         }
     }
@@ -147,6 +152,7 @@ impl Config {
                 "sort_ascending" => self.sort_ascending = value == "true",
                 "theme" => self.theme = ThemeMode::from_str(value),
                 "view" => self.view_mode = ViewMode::from_str(value),
+                "auto_mount_removable" => self.auto_mount_removable = value == "true",
                 "bookmark" if !value.is_empty() && !self.bookmarks.iter().any(|b| b == value) => {
                     self.bookmarks.push(value.to_string());
                 }
@@ -163,6 +169,10 @@ impl Config {
         out.push_str(&format!("sort_ascending = {}\n", self.sort_ascending));
         out.push_str(&format!("theme = {}\n", self.theme.as_str()));
         out.push_str(&format!("view = {}\n", self.view_mode.as_str()));
+        out.push_str(&format!(
+            "auto_mount_removable = {}\n",
+            self.auto_mount_removable
+        ));
         for bookmark in &self.bookmarks {
             out.push_str(&format!("bookmark = {bookmark}\n"));
         }
@@ -195,6 +205,10 @@ mod tests {
         assert!(cfg.sort_ascending);
         assert_eq!(cfg.theme, ThemeMode::System);
         assert_eq!(cfg.view_mode, ViewMode::Grid);
+        assert!(
+            cfg.auto_mount_removable,
+            "plugging in media should just work"
+        );
         assert!(cfg.bookmarks.is_empty());
     }
 
@@ -208,6 +222,7 @@ mod tests {
             sort_ascending: false,
             theme: ThemeMode::Dark,
             view_mode: ViewMode::Miller,
+            auto_mount_removable: false,
             bookmarks: vec!["/tmp".into(), "/var/log".into()],
         };
         save(&file, &cfg).unwrap();
@@ -218,6 +233,7 @@ mod tests {
         assert!(!back.sort_ascending);
         assert_eq!(back.theme, ThemeMode::Dark);
         assert_eq!(back.view_mode, ViewMode::Miller);
+        assert!(!back.auto_mount_removable);
         assert_eq!(back.bookmarks, ["/tmp", "/var/log"]);
         std::fs::remove_dir_all(std::path::Path::new(&file).parent().unwrap()).ok();
     }
@@ -227,6 +243,9 @@ mod tests {
         let mut cfg = Config::default();
         cfg.apply_str("future_key = 1\nbookmark = /a\nbookmark = /a\n# comment\nbogus\n");
         assert_eq!(cfg.bookmarks, ["/a"]);
+        // A missing key keeps the built-in default rather than inventing one.
+        cfg.apply_str("auto_mount_removable = false\n");
+        assert!(!cfg.auto_mount_removable);
     }
 
     #[test]

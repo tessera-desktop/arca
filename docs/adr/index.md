@@ -40,3 +40,6 @@ For the record template and guidelines, see [ADR Template](template.md).
 | [0025](0025-synchronize-with-optics-v0.0.88-and-app-owned-icon-decoding.md) | Synchronize with Optics v0.0.88: App-Owned SVG Decoding and Per-Context Icon Registration | Accepted | 2026-11-27 |
 | [0026](0026-synchronize-with-optics-v0.0.89-and-single-representation-options.md) | Synchronize with Optics v0.0.89: Per-Corner Radii and Single-Representation Frame Options | Accepted | 2026-11-27 |
 | [0027](0027-rust-2024-edition-and-toolchain-floor.md) | Rust 2024 Edition, Resolver 3, and the Rust 1.88 Toolchain Floor | Accepted | 2026-11-27 |
+| [0028](0028-user-level-removable-volume-integration.md) | User-Level Removable Volume Integration through udisks2 | Accepted | 2026-11-28 |
+| [0029](0029-unified-selection-model-for-browsing-and-chooser.md) | Unified Single-Source Selection Model for Browsing and FileChooser | Accepted | 2026-11-29 |
+| [0030](0030-synchronize-with-optics-v0.0.93-compositional-ui-and-style-scoping.md) | Synchronize with Optics v0.0.93: Compositional UI Primitives and Scoped Style Quiescence | Accepted | 2026-11-29 |

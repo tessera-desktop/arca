@@ -27,7 +27,7 @@ pub(crate) fn build_tabs(
         .row()
         .with_opts(&LayoutOpts {
             gap: 6.0,
-            pad: 4.0,
+            padding: optics_ui::Insets::all(4.0),
             cross: Align::Center,
             ..Default::default()
         })

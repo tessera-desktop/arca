@@ -29,7 +29,6 @@ optics-app-sys = { path = "../optics/crates/optics-app-sys" }
 optics-build = { path = "../optics/crates/optics-build" }
 optics-gfx = { path = "../optics/crates/optics-gfx" }
 optics-gfx-sys = { path = "../optics/crates/optics-gfx-sys" }
-optics-motion = { path = "../optics/crates/optics-motion" }
 optics-ui = { path = "../optics/crates/optics-ui" }
 optics-ui-sys = { path = "../optics/crates/optics-ui-sys" }
 optics-window = { path = "../optics/crates/optics-window" }

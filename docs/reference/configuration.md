@@ -28,6 +28,7 @@ prevent truncation or file corruption during unexpected termination.
 | `sort_ascending` | Boolean | `true` | `true`, `false` | When `true`, items are sorted ascending (A-Z, smallest to largest, oldest to newest). |
 | `theme` | String | `system` | `system`, `light`, `dark` | Visual theme mode. `system` follows the compositor live; `light` and `dark` force fixed schemes. |
 | `view` | String | `grid` | `grid`, `list`, `miller` | The default content presentation mode used for new windows and tabs. An unrecognised value falls back to `grid`. See [View Modes Reference](view-modes.md). |
+| `auto_mount_removable` | Boolean | `true` | `true`, `false` | When `true`, removable filesystems (USB sticks, SD cards) that appear are mounted as the session user through udisks2, and listed under **Devices** in the sidebar. When `false` they are listed but only mounted on request. See [How to Use Removable Volumes](../how-to/removable-volumes.md). |
 | `bookmark` | String | *(empty)* | Filesystem path | Pinned custom bookmark path. May appear multiple times. |
 
 ---
@@ -54,6 +55,7 @@ sort = name
 sort_ascending = true
 theme = system
 view = grid
+auto_mount_removable = true
 
 # Custom pinned bookmarks
 bookmark = /home/username/projects

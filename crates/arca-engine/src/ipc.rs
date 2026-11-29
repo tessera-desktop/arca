@@ -340,7 +340,7 @@ fn read_frame<R: Read, T: serde::de::DeserializeOwned>(reader: &mut R) -> io::Re
 }
 
 #[cfg(unix)]
-fn current_euid() -> u32 {
+pub(crate) fn current_euid() -> u32 {
     unsafe extern "C" {
         /// `geteuid(2)` is thread-safe and has no preconditions.
         safe fn geteuid() -> u32;
@@ -349,7 +349,7 @@ fn current_euid() -> u32 {
 }
 
 #[cfg(not(unix))]
-fn current_euid() -> u32 {
+pub(crate) fn current_euid() -> u32 {
     0
 }
 

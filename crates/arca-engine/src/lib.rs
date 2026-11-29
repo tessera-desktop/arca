@@ -9,6 +9,8 @@
 pub mod bookmarks;
 pub mod chooser;
 pub mod config;
+pub mod dbus;
+pub mod devices;
 pub mod entry;
 pub mod format;
 pub mod history;
@@ -38,6 +40,7 @@ pub use chooser::{
 };
 pub use config::{Config, ThemeMode, ViewMode};
 pub use desktop::DesktopEntry;
+pub use devices::{DeviceMonitor, Volume, VolumeOp, VolumeService};
 pub use entry::{Entry, FileType, SortKey};
 pub use miller_preview::{MillerPreview, PreviewKey};
 pub use mime::MimeDatabase;

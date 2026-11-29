@@ -33,6 +33,7 @@ pub(crate) enum AssetId {
     Code,
     Columns,
     Download,
+    Eject,
     Eye,
     EyeOff,
     File,
@@ -55,6 +56,7 @@ pub(crate) enum AssetId {
     Sun,
     Terminal,
     Trash,
+    Usb,
     X,
 }
 
@@ -80,6 +82,7 @@ impl AssetId {
         AssetId::Code,
         AssetId::Columns,
         AssetId::Download,
+        AssetId::Eject,
         AssetId::Eye,
         AssetId::EyeOff,
         AssetId::File,
@@ -102,6 +105,7 @@ impl AssetId {
         AssetId::Sun,
         AssetId::Terminal,
         AssetId::Trash,
+        AssetId::Usb,
         AssetId::X,
     ];
 
@@ -120,6 +124,7 @@ impl AssetId {
             AssetId::Code => include_str!("../../../assets/icons/code.svg"),
             AssetId::Columns => include_str!("../../../assets/icons/columns.svg"),
             AssetId::Download => include_str!("../../../assets/icons/download.svg"),
+            AssetId::Eject => include_str!("../../../assets/icons/eject.svg"),
             AssetId::Eye => include_str!("../../../assets/icons/eye.svg"),
             AssetId::EyeOff => include_str!("../../../assets/icons/eye-off.svg"),
             AssetId::File => include_str!("../../../assets/icons/file.svg"),
@@ -142,6 +147,7 @@ impl AssetId {
             AssetId::Sun => include_str!("../../../assets/icons/sun.svg"),
             AssetId::Terminal => include_str!("../../../assets/icons/terminal.svg"),
             AssetId::Trash => include_str!("../../../assets/icons/trash.svg"),
+            AssetId::Usb => include_str!("../../../assets/icons/usb.svg"),
             AssetId::X => include_str!("../../../assets/icons/x.svg"),
         }
     }
@@ -384,6 +390,14 @@ pub fn bookmark_icon(kind: BookmarkKind) -> AssetId {
         BookmarkKind::Trash => ids::Trash,
         BookmarkKind::Folder => ids::Folder,
     }
+}
+
+/// Glyph for a removable volume in the sidebar.
+///
+/// One glyph regardless of state: a mounted stick is still the same stick, and
+/// the row's own label already says whether it needs mounting.
+pub fn volume_icon() -> AssetId {
+    ids::Usb
 }
 
 fn file_icon(name: &str) -> AssetId {

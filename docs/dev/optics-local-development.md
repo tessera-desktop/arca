@@ -79,7 +79,7 @@ projects/
    the tag pinned in `Cargo.toml`:
    ```bash
    cargo update -p optics-app -p optics-window -p optics-ui \
-     -p optics-ui-sys -p optics-gfx-sys -p optics-motion
+     -p optics-ui-sys -p optics-gfx-sys
    ```
    Cargo locks the patched crates to the sibling checkout's version. Leave the
    modified `Cargo.lock` unstaged in `arca-dev`.
@@ -103,7 +103,7 @@ cargo test --workspace
 
 # After `../optics` bumps its workspace version (for example 0.0.86 -> 0.0.87):
 cargo update -p optics-app -p optics-window -p optics-ui \
-  -p optics-ui-sys -p optics-gfx-sys -p optics-motion
+  -p optics-ui-sys -p optics-gfx-sys
 
 # Verify the production static closure on demand:
 OPTICS_DYNAMIC=0 cargo build -p arca

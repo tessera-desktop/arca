@@ -1,7 +1,7 @@
 //! Animated Space-bar Quick Look overlay.
 
 use arca_engine::{AppState, Preview, PreviewKind};
-use optics_motion::{Spring, SpringParams};
+use optics_ui::motion::{Spring, SpringParams};
 use optics_ui::{
     Align, Band, CornerRadii, Frame, Input, LabelOpts, LayoutOpts, PlaceMode, PlaceOpts, Rect,
 };
@@ -172,12 +172,12 @@ pub(crate) fn build_preview(
             },
             layout: LayoutOpts {
                 gap: 0.0,
-                pad: 0.0,
                 cross: Align::Stretch,
                 bg: tones.elevated,
                 border: frame.theme().border(),
                 border_width: 1.0,
                 corner_radii: CornerRadii::uniform(18.0),
+                shadow: tones.modal_shadow,
                 min_width: width,
                 ..Default::default()
             },
@@ -231,9 +231,12 @@ fn build_header(
         .with_opts(&LayoutOpts {
             height: 76.0,
             gap: 12.0,
-            pad: 16.0,
+            padding: optics_ui::Insets::all(16.0),
             cross: Align::Center,
             bg: tones.card,
+            border: tones.divider,
+            border_width: 1.0,
+            border_edges: optics_ui::BorderEdges::BOTTOM,
             ..Default::default()
         })
         .show(|frame| {
@@ -247,7 +250,7 @@ fn build_header(
                 })
                 .show(|frame| {
                     frame.heading(&data.title, 3);
-                    theme::label_colored_sized(frame, &data.subtitle, 12.0, tones.muted);
+                    theme::label_colored_sized_ellipsis(frame, &data.subtitle, 12.0, tones.muted);
                 });
             if icons.button(frame, ids::X, 32.0) {
                 preview.close();
@@ -282,7 +285,7 @@ fn build_body(
                 .with_opts(&LayoutOpts {
                     flex: 1.0,
                     gap: 12.0,
-                    pad: 18.0,
+                    padding: optics_ui::Insets::all(18.0),
                     cross: Align::Stretch,
                     bg: tones.preview_well,
                     ..Default::default()
@@ -294,7 +297,7 @@ fn build_body(
                             frame
                                 .column()
                                 .with_opts(&LayoutOpts {
-                                    pad: 10.0,
+                                    padding: optics_ui::Insets::all(10.0),
                                     cross: Align::Stretch,
                                     ..Default::default()
                                 })
@@ -317,7 +320,7 @@ fn build_body(
                             .with_opts(&LayoutOpts {
                                 flex: 1.0,
                                 gap: 16.0,
-                                pad: 28.0,
+                                padding: optics_ui::Insets::all(28.0),
                                 cross: Align::Center,
                                 ..Default::default()
                             })
@@ -363,7 +366,7 @@ fn build_body(
                     width: facts_width,
                     height,
                     gap: 14.0,
-                    pad: 18.0,
+                    padding: optics_ui::Insets::all(18.0),
                     cross: Align::Stretch,
                     bg: tones.card,
                     ..Default::default()
@@ -402,14 +405,17 @@ fn build_footer(frame: &mut Frame, tones: &Tones, data: &Preview) {
         .with_opts(&LayoutOpts {
             height: 52.0,
             gap: 12.0,
-            pad: 14.0,
+            padding: optics_ui::Insets::xy(16.0, 12.0),
             cross: Align::Center,
             bg: tones.card,
+            border: tones.divider,
+            border_width: 1.0,
+            border_edges: optics_ui::BorderEdges::TOP,
             ..Default::default()
         })
         .show(|frame| {
             frame.flex(1.0);
-            theme::label_colored_sized(frame, &data.path, 11.0, tones.muted);
+            theme::label_colored_sized_ellipsis(frame, &data.path, 11.0, tones.muted);
             theme::label_colored_sized(frame, "SPACE  Close preview", 11.0, tones.muted);
         });
 }

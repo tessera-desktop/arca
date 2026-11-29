@@ -13,6 +13,7 @@ arca --chooser-prompt
 arca --choose-file [--title TITLE] [DIRECTORY]
 arca --choose-files [--title TITLE] [DIRECTORY]
 arca --choose-dir [--title TITLE] [DIRECTORY]
+arca --choose-dirs [--title TITLE] [DIRECTORY]
 arca --save-file [--name NAME] [--title TITLE] [DIRECTORY]
 ```
 
@@ -51,7 +52,8 @@ paths to standard output upon confirmation.
 |--------|-----------|-------------|
 | `--choose-file` | `[DIRECTORY]` | Open a single-file selection dialog. |
 | `--choose-files` | `[DIRECTORY]` | Open a multi-file selection dialog. |
-| `--choose-dir` | `[DIRECTORY]` | Open a directory selection dialog. |
+| `--choose-dir` | `[DIRECTORY]` | Open a single-directory selection dialog. |
+| `--choose-dirs` | `[DIRECTORY]` | Open a multi-directory selection dialog. |
 | `--save-file` | `[DIRECTORY]` | Open a file save dialog. |
 | `-0`, `--null` | — | Terminate output paths with NUL (`\0`) bytes instead of newlines for safe `xargs -0` consumption of arbitrary Unix filenames. |
 | `--title` | `<TITLE>` | Set the window and dialog title. |

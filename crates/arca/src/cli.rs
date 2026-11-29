@@ -59,6 +59,7 @@ Usage:
   arca --choose-file [-0|--null] [--title TITLE] [--] [DIRECTORY]
   arca --choose-files [-0|--null] [--title TITLE] [--] [DIRECTORY]
   arca --choose-dir [-0|--null] [--title TITLE] [--] [DIRECTORY]
+  arca --choose-dirs [-0|--null] [--title TITLE] [--] [DIRECTORY]
   arca --save-file [-0|--null] [--name NAME] [--title TITLE] [--] [DIRECTORY]
 
 Options:
@@ -189,6 +190,7 @@ impl Command {
                     | "--choose-file"
                     | "--choose-files"
                     | "--choose-dir"
+                    | "--choose-dirs"
                     | "--save-file"
                     | "--title"
                     | "--name"
@@ -227,6 +229,7 @@ fn parse_chooser(flag: &str, rest: &[String]) -> Option<ChooserInvocation> {
         "--choose-file" => (FileChooserMode::OpenFile, false),
         "--choose-files" => (FileChooserMode::OpenFile, true),
         "--choose-dir" => (FileChooserMode::OpenDirectory, false),
+        "--choose-dirs" => (FileChooserMode::OpenDirectory, true),
         "--save-file" => (FileChooserMode::SaveFile, false),
         _ => return None,
     };
@@ -312,6 +315,7 @@ mod tests {
             ("--choose-file", FileChooserMode::OpenFile, false),
             ("--choose-files", FileChooserMode::OpenFile, true),
             ("--choose-dir", FileChooserMode::OpenDirectory, false),
+            ("--choose-dirs", FileChooserMode::OpenDirectory, true),
             ("--save-file", FileChooserMode::SaveFile, false),
         ];
         for (flag, mode, multiple) in cases {

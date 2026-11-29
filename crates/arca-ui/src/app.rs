@@ -18,6 +18,7 @@ use crate::{content, preview, sidebar, statusbar, tabs, toolbar};
 pub(crate) const CTX_MENU_ID: &str = "arca-ctx";
 pub(crate) const SETTINGS_MENU_ID: &str = "arca-settings";
 pub(crate) const SIDEBAR_MENU_ID: &str = "arca-sidebar-ctx";
+pub(crate) const VOLUME_MENU_ID: &str = "arca-volume-ctx";
 const DOUBLE_CLICK_MS: u128 = 400;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +42,13 @@ pub(crate) struct CtxMenu {
 pub(crate) struct SidebarMenu {
     pub path: String,
     pub is_folder: bool,
+    pub anchor: Rect,
+    pub opened: bool,
+}
+
+/// Context menu for a removable volume row in the sidebar.
+pub(crate) struct VolumeMenu {
+    pub device: String,
     pub anchor: Rect,
     pub opened: bool,
 }
@@ -116,6 +124,10 @@ pub struct UiApp {
     pub(crate) ctx_menu: Option<CtxMenu>,
     pub(crate) settings_menu: Option<CtxMenu>,
     pub(crate) sidebar_menu: Option<SidebarMenu>,
+    pub(crate) volume_menu: Option<VolumeMenu>,
+    /// Device whose mount is in flight because the user clicked its sidebar
+    /// row; the listing is opened once the mount reports success.
+    pub(crate) pending_volume_navigation: Option<String>,
     pub(crate) sidebar_width: f32,
     pub(crate) viewport: (f32, f32),
     pub(crate) miller_seeded_for: Option<String>,
@@ -155,6 +167,10 @@ pub struct UiApp {
     /// Whether navigation reads happen on a worker. Production enables this;
     /// deterministic tests and the chooser opt into synchronous reads.
     pub(crate) async_navigation: bool,
+    /// Last light/dark theme polarity applied to the `optics_ui` context,
+    /// avoiding redundant per-frame `set_theme` FFI calls in steady state
+    /// (Optics ADR-0184).
+    applied_dark: Option<bool>,
     /// Arca's glyphs, registered on the `optics_ui` context that builds this
     /// app's frames ([`UiApp::start`]). Ids are only meaningful on that
     /// context; until registration every glyph is `OPTICS_UI_ICON_NONE`.
@@ -260,6 +276,11 @@ impl UiApp {
         state.set_fs_event_listener(Some(std::sync::Arc::new(|| {
             optics_window::post_to_main_thread(|| {});
         })));
+        // A plugged-in or removed stick must repaint the sidebar without
+        // waiting for the pointer to move.
+        state.set_device_event_listener(Some(std::sync::Arc::new(|| {
+            optics_window::post_to_main_thread(|| {});
+        })));
         let mut thumbs = match thumb_cache {
             Some(cache_dir) => ThumbStore::with_cache_dir(cache_dir),
             None => ThumbStore::new(),
@@ -287,6 +308,7 @@ impl UiApp {
             sub_row_rect: None,
             pending_paste: false,
             caret_blink_reduced: None,
+            applied_dark: None,
             mods: 0,
             fullscreen: false,
             close_requested: false,
@@ -309,6 +331,8 @@ impl UiApp {
             ctx_menu: None,
             settings_menu: None,
             sidebar_menu: None,
+            volume_menu: None,
+            pending_volume_navigation: None,
             sidebar_width: 220.0,
             viewport: (1040.0, 700.0),
             miller_seeded_for: None,
@@ -323,9 +347,13 @@ impl UiApp {
 
     /// Start callback invoked from the optics-app lifecycle start hook, once
     /// the window has created `ui` and before the first frame: registers the
-    /// icon set on that context (Optics ADR-0174, ADR-0025).
+    /// icon set on that context (Optics ADR-0174, ADR-0025) and seeds the
+    /// initial theme before frame 1 (Optics ADR-0184).
     pub fn start(&mut self, ui: &mut Ui) {
         self.icons = IconSet::register(ui);
+        let dark = self.prefers_dark();
+        ui.set_theme(theme::branded_theme(dark));
+        self.applied_dark = Some(dark);
     }
 
     /// Shutdown callback invoked from the optics-app lifecycle stop hook (ADR-0045).
@@ -405,7 +433,7 @@ impl UiApp {
             optics_window::window_restore();
             if let Some(ref token) = req.activation_token {
                 // `arca-ipc-v2` forwards `XDG_ACTIVATION_TOKEN` to the UI
-                // boundary; `optics-window` v0.0.90 does not yet expose
+                // boundary; `optics-window` v0.0.93 does not yet expose
                 // `xdg_activation_v1::activate(token)`, so fall back to
                 // `window_focus()` until that binding lands (ADR-0023).
                 log::debug!(
@@ -419,6 +447,9 @@ impl UiApp {
         let nav_changed = self.state.poll_navigation();
         let fs_changed = self.state.drain_fs_events();
         let job_changed = self.state.poll_async_jobs();
+        let device_changed = self.state.poll_devices();
+        let volume_op_changed = self.state.poll_volume_ops();
+        self.finish_pending_volume_navigation();
         // A running transfer or navigation must keep painting so progress
         // advances and the completion event is observed without waiting for
         // the next input.
@@ -426,7 +457,10 @@ impl UiApp {
             || self.state.is_navigating()
             || fs_changed
             || job_changed
+            || device_changed
+            || volume_op_changed
             || self.state.is_transferring()
+            || self.state.is_managing_volume()
         {
             optics_window::request_animation_frame();
         }
@@ -474,6 +508,7 @@ impl UiApp {
             menus::build_ctx_menu(self, frame, &tones);
             menus::build_settings_menu(self, frame, &tones);
             menus::build_sidebar_menu(self, frame, &tones);
+            menus::build_volume_menu(self, frame, &tones);
             self.preview.sync_selection(&self.state);
             preview::build_preview(
                 &mut self.preview,
@@ -546,7 +581,7 @@ impl UiApp {
                 interactive: false,
                 layout: LayoutOpts {
                     gap: 6.0,
-                    pad: 6.0,
+                    padding: optics_ui::Insets::all(6.0),
                     cross: Align::Center,
                     bg: optics_ui::Color::rgba(22, 27, 40, 225),
                     border: tones.selected,
@@ -593,13 +628,20 @@ impl UiApp {
         unsafe { optics_ui_sys::optics_ui_set_caret_blink(frame.as_raw(), period) };
     }
 
-    fn apply_theme(&mut self, frame: &mut Frame) {
-        let dark = match self.state.theme {
+    fn prefers_dark(&self) -> bool {
+        match self.state.theme {
             ThemeMode::System => optics_window::system_prefers_dark(),
             ThemeMode::Light => false,
             ThemeMode::Dark => true,
-        };
-        frame.set_theme(theme::branded_theme(dark));
+        }
+    }
+
+    fn apply_theme(&mut self, frame: &mut Frame) {
+        let dark = self.prefers_dark();
+        if self.applied_dark != Some(dark) {
+            frame.set_theme(theme::branded_theme(dark));
+            self.applied_dark = Some(dark);
+        }
     }
 
     fn finish_frame(&mut self) {
@@ -636,6 +678,8 @@ impl UiApp {
         self.last_click = None;
         self.ctx_menu = None;
         self.settings_menu = None;
+        self.volume_menu = None;
+        self.pending_volume_navigation = None;
         self.miller_seeded_for = None;
         self.miller_preview_seeded_for = None;
         self.preview.reset();
@@ -898,6 +942,18 @@ impl UiApp {
         self.open_child(&name);
     }
 
+    /// Whether multi-selection gestures (`Ctrl+Click`, `Shift+Click`,
+    /// `Ctrl+Shift+Click`, `Shift+Arrow`, `Ctrl+A`) are permitted in the
+    /// current mode (ADR-0029).
+    ///
+    /// Normal browsing always allows multi-selection; chooser mode allows it
+    /// only when the portal/CLI request explicitly opted into `multiple: true`.
+    pub(crate) fn allows_multi_selection(&self) -> bool {
+        self.chooser
+            .as_ref()
+            .is_none_or(ChooserState::allows_multiple)
+    }
+
     pub(crate) fn row_clicked(&mut self, visible_idx: usize, name: &str) {
         let now = Instant::now();
         let identity = std::path::Path::new(self.state.cwd())
@@ -906,81 +962,73 @@ impl UiApp {
             .into_owned();
         let ctrl = self.mods & optics_ui::mods::CTRL != 0;
         let shift = self.mods & optics_ui::mods::SHIFT != 0;
+        let multi = self.allows_multi_selection();
 
-        if ctrl {
+        if multi && ctrl && shift {
+            self.state.select_range_add_visible(visible_idx);
+            self.last_click = Some((identity, now));
+            return;
+        }
+        if multi && ctrl {
             self.state.toggle_select_visible(visible_idx);
-            self.last_click = Some((identity.clone(), now));
-            if let Some(chooser) = &mut self.chooser
-                && chooser.request.mode == FileChooserMode::OpenFile
-                && chooser.allows_multiple()
-            {
-                let path = std::path::Path::new(self.state.cwd()).join(name);
-                chooser.toggle_selected_path(path);
-            }
+            self.last_click = Some((identity, now));
             return;
         }
-        if shift {
+        if multi && shift {
             self.state.select_range_visible(visible_idx);
-            self.last_click = Some((identity.clone(), now));
+            self.last_click = Some((identity, now));
             return;
         }
 
-        let is_double_click = self.last_click.as_ref().is_some_and(|(last_path, at)| {
-            *last_path == identity && now.duration_since(*at).as_millis() < DOUBLE_CLICK_MS
-        });
+        let is_double_click = !ctrl
+            && !shift
+            && self.last_click.as_ref().is_some_and(|(last_path, at)| {
+                *last_path == identity && now.duration_since(*at).as_millis() < DOUBLE_CLICK_MS
+            });
         if is_double_click {
             self.last_click = None;
             self.preview.close();
-            if let Some(chooser) = &mut self.chooser {
-                let entry = self.state.entries().iter().find(|e| e.name == name);
-                if let Some(entry) = entry {
-                    if entry.navigable {
-                        self.state.open_child(name);
-                        return;
-                    } else if chooser.request.mode == FileChooserMode::OpenFile {
-                        // Double-click accepts the whole staged selection in
-                        // multiple mode, not just the clicked row.
-                        let path = std::path::Path::new(self.state.cwd()).join(name);
-                        let paths = chooser.accept_selection(Some(path));
-                        chooser.accept_paths(paths);
-                        optics_window::window_close();
-                        return;
-                    } else if chooser.request.mode == FileChooserMode::SaveFile {
-                        chooser.save_name.set(name);
-                        crate::chooser::trigger_accept(self);
-                        return;
+            if let Some(mode) = self.chooser.as_ref().map(|c| c.request.mode) {
+                let navigable = self
+                    .state
+                    .entries()
+                    .iter()
+                    .find(|e| e.name == name)
+                    .map(|e| e.navigable);
+                match navigable {
+                    Some(true) => {
+                        self.open_child(name);
                     }
+                    Some(false) if mode == FileChooserMode::OpenFile => {
+                        self.state.select_visible(visible_idx);
+                        crate::chooser::trigger_accept(self);
+                    }
+                    Some(false) if mode == FileChooserMode::SaveFile => {
+                        if let Some(chooser) = &mut self.chooser {
+                            chooser.save_name.set(name);
+                        }
+                        crate::chooser::trigger_accept(self);
+                    }
+                    _ => {}
                 }
+                return;
             }
             // Directories never ask for an activation token; only a real
             // application launch needs one (and may block on it).
             self.open_child(name);
             return;
         }
-        self.last_click = Some((identity.clone(), now));
+        self.last_click = Some((identity, now));
         self.state.select_visible(visible_idx);
-        if let Some(chooser) = &mut self.chooser {
-            let entry = self
+        if let Some(chooser) = &mut self.chooser
+            && chooser.request.mode == FileChooserMode::SaveFile
+            && self
                 .state
                 .entries()
                 .iter()
-                .find(|e| e.name == name)
-                .map(|e| (e.navigable, e.name.clone()));
-            match entry {
-                // SaveFile mirrors the clicked file into the name field.
-                Some((false, clicked)) if chooser.request.mode == FileChooserMode::SaveFile => {
-                    chooser.save_name.set(&clicked);
-                }
-                // Multi-select pickers stage the row; Accept returns the set.
-                Some((false, clicked))
-                    if chooser.request.mode == FileChooserMode::OpenFile
-                        && chooser.allows_multiple() =>
-                {
-                    let path = std::path::Path::new(self.state.cwd()).join(&clicked);
-                    chooser.toggle_selected_path(path);
-                }
-                _ => {}
-            }
+                .any(|e| e.name == name && !e.navigable)
+        {
+            chooser.save_name.set(name);
         }
     }
 
@@ -1026,6 +1074,80 @@ impl UiApp {
         });
     }
 
+    /// Open the context menu for a removable volume.
+    pub(crate) fn open_volume_menu(&mut self, device: &str, anchor: Rect) {
+        self.volume_menu = Some(VolumeMenu {
+            device: device.to_string(),
+            anchor,
+            opened: false,
+        });
+    }
+
+    /// Mount `device` (when needed) and browse it.
+    ///
+    /// A mount is a blocking round trip to udisks2, so it runs on its own
+    /// thread; the listing appears when the volume snapshot reports the mount
+    /// point. An already mounted volume navigates immediately.
+    pub(crate) fn open_volume(&mut self, device: &str) {
+        let mounted = self
+            .state
+            .volumes
+            .iter()
+            .find(|volume| volume.device == device)
+            .and_then(|volume| volume.mount_point.clone());
+        if let Some(mount_point) = mounted {
+            let path = mount_point.to_string_lossy().into_owned();
+            if self.navigate_to(&path) {
+                self.location.set(&path);
+                self.location_focused = false;
+                self.location_focused_now = false;
+                self.location_completion = None;
+            }
+            return;
+        }
+        if self
+            .state
+            .begin_volume_op(device, arca_engine::VolumeOp::Mount)
+        {
+            // Remember where the click was headed: the listing lands when the
+            // mount finishes, not in this frame.
+            self.pending_volume_navigation = Some(device.to_string());
+        }
+    }
+
+    /// Navigate into a volume that just finished mounting.
+    ///
+    /// The mount point is published by the device poller, not by the mount
+    /// call, so the click is remembered until the volume reports where it
+    /// landed — a mount that fails, or a stick that is pulled first, drops the
+    /// pending navigation instead of leaving it armed forever.
+    fn finish_pending_volume_navigation(&mut self) {
+        let Some(device) = self.pending_volume_navigation.clone() else {
+            return;
+        };
+        let volume = self
+            .state
+            .volumes
+            .iter()
+            .find(|volume| volume.device == device);
+        let Some(volume) = volume else {
+            // Gone while the mount was in flight.
+            self.pending_volume_navigation = None;
+            return;
+        };
+        let Some(mount_point) = volume.mount_point.clone() else {
+            return;
+        };
+        self.pending_volume_navigation = None;
+        let path = mount_point.to_string_lossy().into_owned();
+        if self.navigate_to(&path) {
+            self.location.set(&path);
+            self.location_focused = false;
+            self.location_focused_now = false;
+            self.location_completion = None;
+        }
+    }
+
     pub(crate) fn toggle_settings_menu(&mut self, anchor: Rect) {
         self.settings_menu = match self.settings_menu.take() {
             Some(_) => None,
@@ -1037,7 +1159,20 @@ impl UiApp {
         };
     }
 
-    pub(crate) fn miller_clicked(&mut self, directory: &str, name: &str) {
+    pub(crate) fn miller_clicked(
+        &mut self,
+        directory: &str,
+        name: &str,
+        visible_index: Option<usize>,
+    ) {
+        let ctrl = self.mods & optics_ui::mods::CTRL != 0;
+        let shift = self.mods & optics_ui::mods::SHIFT != 0;
+        if let Some(visible_idx) = visible_index
+            && (ctrl || shift || self.chooser.is_some())
+        {
+            self.row_clicked(visible_idx, name);
+            return;
+        }
         self.preview.close();
         self.last_click = None;
         let target = arca_engine::entry::child_path(directory, name);
@@ -1148,11 +1283,12 @@ impl UiApp {
             let ctrl = mods & optics_ui::mods::CTRL != 0;
             let alt = mods & optics_ui::mods::ALT != 0;
             let shift = mods & optics_ui::mods::SHIFT != 0;
+            let extend_selection = shift && self.allows_multi_selection();
 
             const KEY_SPACE: i32 = b' ' as i32;
 
             match key {
-                optics_ui::key::TAB if ctrl => {
+                optics_ui::key::TAB if ctrl && self.chooser.is_none() => {
                     frame.consume_key(optics_ui::key::TAB);
                     self.state.cycle_tab(shift);
                     self.sync_active_tab();
@@ -1162,12 +1298,12 @@ impl UiApp {
                 optics_ui::key::UP if alt => self.go_up(),
                 optics_ui::key::BACKSPACE if !ctrl && !alt => self.go_up(),
                 optics_ui::key::LEFT if !ctrl && !alt && self.state.view_mode == ViewMode::Grid => {
-                    self.state.move_selection(-1)
+                    self.state.move_selection_ext(-1, extend_selection)
                 }
                 optics_ui::key::RIGHT
                     if !ctrl && !alt && self.state.view_mode == ViewMode::Grid =>
                 {
-                    self.state.move_selection(1)
+                    self.state.move_selection_ext(1, extend_selection)
                 }
                 optics_ui::key::LEFT
                     if !ctrl && !alt && self.state.view_mode == ViewMode::Miller =>
@@ -1178,7 +1314,20 @@ impl UiApp {
                     if !ctrl && !alt && self.state.view_mode == ViewMode::Miller =>
                 {
                     self.preview.close();
-                    self.open_selected();
+                    if self.chooser.is_some() {
+                        // In chooser mode, Right descends into a directory but
+                        // never launches an external application for a file.
+                        if let Some(name) = self
+                            .state
+                            .selected_entry()
+                            .filter(|e| e.navigable)
+                            .map(|e| e.name.clone())
+                        {
+                            self.open_child(&name);
+                        }
+                    } else {
+                        self.open_selected();
+                    }
                 }
                 optics_ui::key::UP if !ctrl && !alt => {
                     let step = if self.state.view_mode == ViewMode::Grid {
@@ -1186,7 +1335,7 @@ impl UiApp {
                     } else {
                         1
                     };
-                    self.state.move_selection_ext(-step, shift);
+                    self.state.move_selection_ext(-step, extend_selection);
                 }
                 optics_ui::key::DOWN if !ctrl && !alt => {
                     let step = if self.state.view_mode == ViewMode::Grid {
@@ -1198,7 +1347,7 @@ impl UiApp {
                     } else {
                         1
                     };
-                    self.state.move_selection_ext(step, shift);
+                    self.state.move_selection_ext(step, extend_selection);
                 }
                 optics_ui::key::RETURN if !ctrl && !alt => {
                     if self.chooser.is_some() {
@@ -1243,7 +1392,7 @@ impl UiApp {
                     'z' if !shift => self.state.undo(),
                     'z' if shift => self.state.redo(),
                     'y' if !shift => self.state.redo(),
-                    'a' if !shift => self.state.select_all(),
+                    'a' if !shift && self.allows_multi_selection() => self.state.select_all(),
                     'n' if shift => {
                         if let Some(name) = self.state.create_folder() {
                             self.begin_rename(name);

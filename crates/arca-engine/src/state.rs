@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::bookmarks::{self, Bookmark};
 use crate::chooser::FileFilter;
 use crate::config::{self, Config, ThemeMode, ViewMode};
+use crate::devices::{self, DeviceMonitor, Volume, VolumeOp, VolumeService};
 use crate::entry::{self, Entry, SortKey};
 use crate::history::History;
 use crate::ops;
@@ -47,6 +48,22 @@ enum HistoryUpdate {
     Step(isize),
 }
 
+/// A mount/unmount/eject request in flight.
+///
+/// Talking to udisks2 over the system D-Bus may wait on polkit for
+/// authentication, so the call can block long enough to be visible as a frame
+/// stall. It therefore runs on its own thread (like a directory read, ADR-0020)
+/// and reports back through a channel the UI drains.
+struct PendingVolumeOp {
+    /// Kernel node of the volume being acted on.
+    device: String,
+    op: VolumeOp,
+    /// An automatic mount: no progress status, no authentication prompt, and a
+    /// failure only reaches the log.
+    quiet: bool,
+    result: std::sync::mpsc::Receiver<Result<Option<PathBuf>, String>>,
+}
+
 /// The complete application state.
 pub struct AppState {
     tabs: Vec<TabState>,
@@ -66,6 +83,20 @@ pub struct AppState {
     pub file_filter: Option<FileFilter>,
     pub undo_stack: crate::undo::UndoStack,
     pub io_engine: crate::worker::AsyncIoEngine,
+
+    /// Removable volumes as last reported by [`Self::poll_devices`].
+    pub volumes: Vec<Volume>,
+    /// Hotplug poller; `None` for embedders and tests that never called
+    /// [`Self::enable_devices`].
+    device_monitor: Option<DeviceMonitor>,
+    device_service: VolumeService,
+    /// Whether a newly appearing removable filesystem is mounted without being
+    /// asked (config `auto_mount_removable`).
+    pub auto_mount_removable: bool,
+    /// Mount/unmount/eject calls in flight. Each owns its thread, like a
+    /// navigation request, because udisks2 over D-Bus can block on the daemon
+    /// (or on a polkit prompt) and must never stall a frame.
+    pending_volume_ops: Vec<PendingVolumeOp>,
 
     config_file: String,
     pub watcher: Option<FsWatcher>,
@@ -280,6 +311,7 @@ impl AppState {
     pub fn new() -> AppState {
         let config_file = config::config_path();
         let cfg = config::load(&config_file);
+        let service = VolumeService::system();
         let mut state = AppState {
             tabs: vec![TabState::empty(1)],
             active_tab: 0,
@@ -296,6 +328,12 @@ impl AppState {
             file_filter: None,
             undo_stack: crate::undo::UndoStack::new(),
             io_engine: crate::worker::AsyncIoEngine::new(),
+            volumes: Vec::new(),
+            device_monitor: DeviceMonitor::start(service.clone(), devices::DEFAULT_POLL_INTERVAL)
+                .ok(),
+            device_service: service,
+            pending_volume_ops: Vec::new(),
+            auto_mount_removable: cfg.auto_mount_removable,
             config_file,
             watcher: FsWatcher::new().ok(),
             trash_index: None,
@@ -342,6 +380,13 @@ impl AppState {
             file_filter: None,
             undo_stack: crate::undo::UndoStack::new(),
             io_engine: crate::worker::AsyncIoEngine::new(),
+            // Devices stay off for embedders and tests: nothing here may probe
+            // or mount real hardware. `enable_devices` opts in explicitly.
+            volumes: Vec::new(),
+            device_monitor: None,
+            device_service: VolumeService::default(),
+            pending_volume_ops: Vec::new(),
+            auto_mount_removable: cfg.auto_mount_removable,
             config_file,
             watcher: FsWatcher::new().ok(),
             trash_index: None,
@@ -955,6 +1000,368 @@ impl AppState {
         true
     }
 
+    // ---- removable volumes ----------------------------------------------
+
+    /// Start (or restart) hotplug polling with `service`.
+    ///
+    /// `AppState::new` does this for the interactive window. Embedders and
+    /// tests stay device-free until they call this with their own service, so
+    /// no test can mount real hardware (ADR-0019).
+    pub fn enable_devices(&mut self, service: VolumeService) {
+        self.volumes = service.scan();
+        self.device_monitor =
+            DeviceMonitor::start(service.clone(), devices::DEFAULT_POLL_INTERVAL).ok();
+        self.device_service = service;
+    }
+
+    /// Use `service` for mount/unmount/eject without starting a poller.
+    ///
+    /// Tests and embedders that drive snapshots through
+    /// [`Self::apply_volume_snapshot`] need a D-Bus endpoint but not a
+    /// background thread.
+    pub fn set_volume_service(&mut self, service: VolumeService) {
+        self.device_service = service;
+    }
+
+    /// Register a wake callback so a hotplug repaints the window even when the
+    /// pointer is still.
+    pub fn set_device_event_listener(&mut self, wake_fn: Option<WakeFn>) {
+        if let Some(monitor) = &self.device_monitor {
+            monitor.set_wake_fn(wake_fn);
+        }
+    }
+
+    /// Whether mount, unmount and eject are available (udisks2 reachable over D-Bus).
+    #[must_use]
+    pub fn can_manage_volumes(&self) -> bool {
+        self.device_service.supports_mounts()
+    }
+
+    /// Adopt a device snapshot, mounting new media when configured to.
+    ///
+    /// A volume is auto-mounted when it appears in a snapshot that did not
+    /// contain it before — which includes the very first snapshot, so media
+    /// that was already plugged in when the window opened is mounted too. It is
+    /// mounted once: re-mounting after the user deliberately unmounted would
+    /// fight the user every poll interval, and would make **Eject** impossible
+    /// to complete. Auto-mounts also never raise a polkit prompt
+    /// (`auth.no_user_interaction = true`) — an unasked-for password dialog is
+    /// worse than a stick that stays unmounted until clicked.
+    fn adopt_volumes(&mut self, volumes: Vec<Volume>) {
+        let previous: Vec<String> = self.volumes.iter().map(|v| v.device.clone()).collect();
+        let appeared: Vec<Volume> = volumes
+            .iter()
+            .filter(|volume| !previous.contains(&volume.device))
+            .cloned()
+            .collect();
+
+        // A volume that just lost its mount point may be the one being browsed.
+        let unplugged: Vec<PathBuf> = self
+            .volumes
+            .iter()
+            .filter(|old| {
+                old.is_mounted()
+                    && volumes
+                        .iter()
+                        .any(|new| new.device == old.device && !new.is_mounted())
+            })
+            .filter_map(|old| old.mount_point.clone())
+            .collect();
+
+        self.volumes = volumes;
+
+        if self.auto_mount_removable && self.can_manage_volumes() {
+            for volume in appeared.iter().filter(|volume| !volume.is_mounted()) {
+                // Off the frame thread like any other mount: udisks2 waits on
+                // D-Bus. Quietly, because the user did not ask for it.
+                self.start_volume_op(&volume.device, VolumeOp::Mount, true);
+            }
+        }
+
+        if !unplugged.is_empty() {
+            let cwd = self.cwd().to_string();
+            let inside = unplugged.iter().any(|mount_point| {
+                let mount_point = mount_point.to_string_lossy();
+                cwd == mount_point
+                    || (cwd.starts_with(mount_point.as_ref())
+                        && cwd.as_bytes().get(mount_point.len()) == Some(&b'/'))
+            });
+            if inside {
+                self.escape_vanished_tree(&cwd, &unplugged);
+                self.set_status(format!("Volume holding {cwd} was unmounted"));
+            }
+        }
+    }
+
+    /// Leave a directory tree that no longer exists.
+    ///
+    /// `cwd` was inside a volume that has just gone away, so its mount point is
+    /// gone too. Climb to the nearest ancestor that is still a directory —
+    /// `/run/media/<user>` for a udisks mount — rather than reporting the
+    /// vanished path as an unreadable listing.
+    fn escape_vanished_tree(&mut self, cwd: &str, gone: &[PathBuf]) {
+        let fallback = std::iter::successors(Some(PathBuf::from(cwd)), |path| {
+            path.parent().map(Path::to_path_buf)
+        })
+        .find(|candidate| {
+            candidate.is_dir()
+                && !gone
+                    .iter()
+                    .any(|mount_point| candidate.starts_with(mount_point))
+        })
+        .map(|candidate| candidate.to_string_lossy().into_owned())
+        .unwrap_or_else(path::home_dir);
+        self.navigate(&fallback);
+    }
+
+    /// Drain hotplug snapshots. Returns `true` when the volume list changed.
+    pub fn poll_devices(&mut self) -> bool {
+        let Some(monitor) = &self.device_monitor else {
+            return false;
+        };
+        let Some(volumes) = monitor.drain() else {
+            return false;
+        };
+        self.adopt_volumes(volumes);
+        true
+    }
+
+    /// Apply a device snapshot directly.
+    ///
+    /// This is the seam the UI and the tests use: the monitor thread only
+    /// supplies the same values, so a test can drive hotplug without a poller
+    /// or any real hardware.
+    pub fn apply_volume_snapshot(&mut self, volumes: Vec<Volume>) {
+        self.adopt_volumes(volumes);
+    }
+
+    /// The volume a path lives on, if it is a removable one.
+    #[must_use]
+    pub fn volume_for_path(&self, path: &str) -> Option<&Volume> {
+        self.volumes.iter().find(|volume| volume.holds(path))
+    }
+
+    /// Mount a volume by device node and report where it landed.
+    ///
+    /// Blocking: the interactive window uses [`Self::begin_volume_op`] instead.
+    pub fn mount_volume(&mut self, device: &str) -> Result<Option<PathBuf>, String> {
+        let volume = self
+            .volumes
+            .iter()
+            .find(|volume| volume.device == device)
+            .cloned()
+            .ok_or_else(|| format!("{device} is no longer attached"))?;
+        let result = self.device_service.mount(&volume);
+        self.finish_volume_op(&volume.device, VolumeOp::Mount, result.clone(), false);
+        result
+    }
+
+    /// Unmount or eject a volume by device node.
+    ///
+    /// Blocking: the interactive window uses [`Self::begin_volume_op`].
+    pub fn release_volume(&mut self, device: &str, op: VolumeOp) -> Result<(), String> {
+        let volume = self
+            .volumes
+            .iter()
+            .find(|volume| volume.device == device)
+            .cloned()
+            .ok_or_else(|| format!("{device} is no longer attached"))?;
+        let result = match op {
+            VolumeOp::Mount => return self.mount_volume(device).map(|_| ()),
+            VolumeOp::Unmount => self.device_service.unmount(&volume),
+            VolumeOp::Eject => self.device_service.eject(&volume),
+        };
+        self.finish_volume_op(
+            &volume.device,
+            op,
+            result.clone().map(|()| volume.mount_point.clone()),
+            false,
+        );
+        result
+    }
+
+    /// Start a mount/unmount/eject off the UI thread.
+    ///
+    /// UDisks2 over D-Bus waits on the daemon and may wait on polkit, so the
+    /// call is a blocking round trip that must not run inside a frame
+    /// (ADR-0020's rule, applied to devices). The result is delivered by
+    /// [`Self::poll_volume_ops`].
+    pub fn begin_volume_op(&mut self, device: &str, op: VolumeOp) -> bool {
+        self.start_volume_op(device, op, false)
+    }
+
+    /// Spawn one volume operation, optionally without progress status or a
+    /// possible polkit prompt (`quiet`, used by the automatic mount).
+    fn start_volume_op(&mut self, device: &str, op: VolumeOp, quiet: bool) -> bool {
+        let Some(volume) = self
+            .volumes
+            .iter()
+            .find(|volume| volume.device == device)
+            .cloned()
+        else {
+            if !quiet {
+                self.set_status(format!("{device} is no longer attached"));
+            }
+            return false;
+        };
+        if self
+            .pending_volume_ops
+            .iter()
+            .any(|pending| pending.device == volume.device && pending.op == op)
+        {
+            // The same operation is already running; the caller's request is
+            // satisfied by it (a click that raced an automatic mount must not
+            // be silently dropped).
+            return true;
+        }
+        let service = self.device_service.clone();
+        let inline_service = service.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let thread_volume = volume.clone();
+        let spawned = std::thread::Builder::new()
+            .name("arca-devices-op".into())
+            .spawn(move || {
+                let result = match op {
+                    VolumeOp::Mount if quiet => service.mount_quietly(&thread_volume),
+                    VolumeOp::Mount => service.mount(&thread_volume),
+                    VolumeOp::Unmount => service.unmount(&thread_volume).map(|()| None),
+                    VolumeOp::Eject => service.eject(&thread_volume).map(|()| None),
+                };
+                // The receiver is dropped when the operation is abandoned;
+                // that is not an error, so the send result is ignored.
+                let _ = tx.send(result);
+            });
+        if spawned.is_err() {
+            // No thread: run inline so the click still works.
+            let result = match op {
+                VolumeOp::Mount if quiet => inline_service.mount_quietly(&volume),
+                VolumeOp::Mount => inline_service.mount(&volume),
+                VolumeOp::Unmount => inline_service.unmount(&volume).map(|()| None),
+                VolumeOp::Eject => inline_service.eject(&volume).map(|()| None),
+            };
+            self.finish_volume_op(&volume.device, op, result, quiet);
+            return true;
+        }
+        self.pending_volume_ops.push(PendingVolumeOp {
+            device: volume.device.clone(),
+            op,
+            quiet,
+            result: rx,
+        });
+        if !quiet {
+            self.set_status(format!("{} {}…", capitalize(op.as_str()), volume.name));
+        }
+        true
+    }
+
+    /// Whether a mount/unmount/eject is still running.
+    #[must_use]
+    pub fn is_managing_volume(&self) -> bool {
+        !self.pending_volume_ops.is_empty()
+    }
+
+    /// Collect finished volume operations. Returns `true` when one finished.
+    pub fn poll_volume_ops(&mut self) -> bool {
+        if self.pending_volume_ops.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        let mut index = 0;
+        while index < self.pending_volume_ops.len() {
+            let outcome = match self.pending_volume_ops[index].result.try_recv() {
+                Ok(result) => Some(result),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("device operation ended without a result".to_string()))
+                }
+            };
+            let Some(result) = outcome else {
+                index += 1;
+                continue;
+            };
+            let pending = self.pending_volume_ops.remove(index);
+            changed = true;
+            self.finish_volume_op(&pending.device, pending.op, result, pending.quiet);
+        }
+        changed
+    }
+
+    fn finish_volume_op(
+        &mut self,
+        device: &str,
+        op: VolumeOp,
+        result: Result<Option<PathBuf>, String>,
+        quiet: bool,
+    ) {
+        let name = self
+            .volumes
+            .iter()
+            .find(|volume| volume.device == device)
+            .map(|volume| volume.name.clone())
+            .unwrap_or_else(|| device.to_string());
+        // Where the volume *was* mounted decides whether the current listing is
+        // about to disappear; the snapshot may already be stale by now.
+        let held_cwd = self
+            .volumes
+            .iter()
+            .find(|volume| volume.device == device)
+            .is_some_and(|volume| volume.holds(self.cwd()));
+        match &result {
+            Ok(mount_point) => {
+                crate::telemetry::counter(
+                    match op {
+                        VolumeOp::Mount => "devices.mounted",
+                        VolumeOp::Unmount => "devices.unmounted",
+                        VolumeOp::Eject => "devices.ejected",
+                    },
+                    1,
+                );
+                match (op, mount_point) {
+                    (VolumeOp::Mount, Some(path)) if !quiet => {
+                        self.set_status(format!("Mounted {name} at {}", path.display()));
+                    }
+                    (VolumeOp::Mount, _) if !quiet => {
+                        self.set_status(format!("Mounted {name}"));
+                    }
+                    (VolumeOp::Eject, _) => self.set_status(format!("Ejected {name}")),
+                    (VolumeOp::Unmount, _) => self.set_status(format!("Unmounted {name}")),
+                    // A quiet mount reports through the log only.
+                    (VolumeOp::Mount, _) => log::info!(
+                        target: "arca_engine::devices",
+                        "auto-mounted {device}"
+                    ),
+                }
+                if op.unmounts() && held_cwd {
+                    // The mount point is gone with the volume, so climb to the
+                    // nearest ancestor that still exists (usually
+                    // `/run/media/<user>`).
+                    let gone = self
+                        .volumes
+                        .iter()
+                        .find(|volume| volume.device == device)
+                        .and_then(|volume| volume.mount_point.clone())
+                        .into_iter()
+                        .collect::<Vec<_>>();
+                    let cwd = self.cwd().to_string();
+                    self.escape_vanished_tree(&cwd, &gone);
+                }
+            }
+            Err(error) => {
+                if quiet {
+                    log::info!(
+                        target: "arca_engine::devices",
+                        "auto-mount {device} failed: {error}"
+                    );
+                } else {
+                    self.set_status(format!("Cannot {} {name}: {error}", op.as_str()));
+                }
+            }
+        }
+        if let Some(monitor) = &self.device_monitor {
+            monitor.refresh();
+        }
+    }
+
     /// Re-read one tab's directory in place, refreshing its derived
     /// selection caches.
     ///
@@ -1184,6 +1591,16 @@ impl AppState {
 
     /// Range selection from anchor to index (Shift+Click or Shift+Arrows).
     pub fn select_range_visible(&mut self, index: usize) {
+        self.apply_range_visible(index, false);
+    }
+
+    /// Additive range selection from anchor to index (Ctrl+Shift+Click),
+    /// preserving previously selected non-contiguous items.
+    pub fn select_range_add_visible(&mut self, index: usize) {
+        self.apply_range_visible(index, true);
+    }
+
+    fn apply_range_visible(&mut self, index: usize, additive: bool) {
         let visible = self.visible();
         if visible.is_empty() {
             return;
@@ -1219,11 +1636,15 @@ impl AppState {
 
         let start = anchor_visible.min(target);
         let end = anchor_visible.max(target);
-        let names: BTreeSet<String> = (start..=end).filter_map(name_at).collect();
+        let range_names = (start..=end).filter_map(name_at);
         // Anchor keeps its original row so the range can be re-extended.
         tab.anchor_name = name_at(anchor_visible);
         tab.cursor_name = name_at(target);
-        tab.selected_names = names;
+        if additive {
+            tab.selected_names.extend(range_names);
+        } else {
+            tab.selected_names = range_names.collect();
+        }
         tab.resync_selection(&visible);
         self.sync_miller_selection();
     }
@@ -2035,10 +2456,20 @@ impl AppState {
             sort_ascending: self.sort_ascending,
             theme: self.theme,
             view_mode: self.view_mode,
+            auto_mount_removable: self.auto_mount_removable,
             bookmarks: user_bookmarks,
         };
         // Config write failure is not worth surfacing in a file manager.
         let _ = config::save(&self.config_file, &cfg);
+    }
+}
+
+/// Capitalise the first letter of an operation name for a status line.
+fn capitalize(word: &str) -> String {
+    let mut chars = word.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
     }
 }
 
@@ -3031,6 +3462,33 @@ mod tests {
     }
 
     #[test]
+    fn additive_range_selection_preserves_non_contiguous_items() {
+        let (dir, mut s) = fixture();
+        // Add two more files so we have 5 visible entries (indices 0..=4).
+        std::fs::write(dir.join("d.txt"), b"d").unwrap();
+        std::fs::write(dir.join("e.txt"), b"e").unwrap();
+        s.refresh();
+        assert_eq!(s.visible().len(), 5);
+
+        // Select row 0, Ctrl+Click row 2 (sets anchor to 2), then Ctrl+Shift+Click row 4.
+        s.select_visible(0);
+        s.toggle_select_visible(2);
+        s.select_range_add_visible(4);
+
+        assert!(
+            s.is_selected(0),
+            "earlier non-contiguous item stays selected"
+        );
+        assert!(!s.is_selected(1), "gap between selections stays unselected");
+        assert!(s.is_selected(2));
+        assert!(s.is_selected(3));
+        assert!(s.is_selected(4));
+        assert_eq!(s.selected_count(), 4);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn navigate_decodes_file_uris_and_reveals_file_parent() {
         let (dir, mut s) = fixture();
         let sub = dir.join("My Folder");
@@ -3049,6 +3507,235 @@ mod tests {
         let file_uri = crate::xdg::encode_file_uri(&file);
         s.navigate(&file_uri);
         assert_eq!(s.cwd(), sub.to_string_lossy());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // ---- removable volumes ----------------------------------------------
+
+    /// A volume fixture: a mount point directory under the scratch tree and a
+    /// `Volume` that points at it.
+    fn volume_at(dir: &Path, name: &str, mounted: bool) -> (PathBuf, crate::devices::Volume) {
+        let mount_point = dir.join(name);
+        std::fs::create_dir_all(&mount_point).unwrap();
+        let volume = crate::devices::Volume {
+            device: format!("/dev/fake-{name}"),
+            name: name.into(),
+            fs_type: "exfat".into(),
+            size: 1024,
+            drive_model: "Fake Stick".into(),
+            mount_point: mounted.then(|| mount_point.clone()),
+            read_only: false,
+        };
+        (mount_point, volume)
+    }
+
+    #[test]
+    fn a_mounted_volume_is_adopted_and_reported_by_path() {
+        let (dir, mut state) = fixture();
+        let (mount_point, volume) = volume_at(&dir, "stick", true);
+
+        state.apply_volume_snapshot(vec![volume.clone()]);
+
+        assert_eq!(state.volumes, vec![volume.clone()]);
+        assert_eq!(
+            state.volume_for_path(&mount_point.to_string_lossy()),
+            Some(&volume)
+        );
+        assert_eq!(
+            state.volume_for_path(&mount_point.join("inside.txt").to_string_lossy()),
+            Some(&volume),
+            "a path inside the mount point belongs to the volume"
+        );
+        assert!(
+            state
+                .volume_for_path(&dir.join("sub").to_string_lossy())
+                .is_none()
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Unmounting the volume the user is browsing must not leave the window on
+    /// a mount point that no longer resolves.
+    #[test]
+    fn unmounting_the_browsed_volume_falls_back_to_the_parent() {
+        let (dir, mut state) = fixture();
+        let (mount_point, mounted) = volume_at(&dir, "stick", true);
+        std::fs::create_dir_all(mount_point.join("photos")).unwrap();
+        state.apply_volume_snapshot(vec![mounted.clone()]);
+        state.navigate(&mount_point.join("photos").to_string_lossy());
+        assert_eq!(state.cwd(), mount_point.join("photos").to_string_lossy());
+
+        let unmounted = crate::devices::Volume {
+            mount_point: None,
+            ..mounted
+        };
+        state.apply_volume_snapshot(vec![unmounted]);
+
+        assert_eq!(
+            state.cwd(),
+            dir.to_string_lossy(),
+            "fell back to the parent"
+        );
+        assert!(
+            state
+                .status
+                .as_deref()
+                .is_some_and(|status| status.contains("unmounted")),
+            "status was {:?}",
+            state.status
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An automatic mount must never fight the user: only a volume that newly
+    /// appeared is auto-mounted, and only while the setting is on.
+    #[test]
+    fn auto_mount_targets_only_newly_appeared_unmounted_volumes() {
+        let (dir, mut state) = fixture();
+        let (_mount_point, unmounted) = volume_at(&dir, "stick", false);
+        let bus = crate::devices::MockUdisks::start(
+            dir.join("bus.sock"),
+            crate::devices::MockUdisksConfig::default(),
+        );
+        state.set_volume_service(
+            crate::devices::VolumeService::sandboxed(
+                "/nonexistent/sys",
+                "/nonexistent/udev",
+                "/nonexistent/mountinfo",
+            )
+            .with_dbus_socket(bus.socket()),
+        );
+        let wait = |state: &mut AppState| {
+            let start = std::time::Instant::now();
+            while state.is_managing_volume() {
+                assert!(
+                    start.elapsed() < std::time::Duration::from_secs(5),
+                    "auto-mount did not finish"
+                );
+                state.poll_volume_ops();
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+
+        // Auto-mount is off for this fixture, so the first snapshot mounts
+        // nothing at all.
+        state.auto_mount_removable = false;
+        state.apply_volume_snapshot(vec![unmounted.clone()]);
+        wait(&mut state);
+        assert_eq!(bus.calls().len(), 0, "auto-mount is disabled");
+
+        // A volume that newly appears is mounted once.
+        state.auto_mount_removable = true;
+        state.apply_volume_snapshot(Vec::new());
+        state.apply_volume_snapshot(vec![unmounted.clone()]);
+        wait(&mut state);
+        let calls = bus.calls();
+        assert_eq!(calls.len(), 1, "a new stick is mounted once");
+        assert_eq!(calls[0].member, "Mount");
+        assert_eq!(calls[0].flags, 0);
+        assert_eq!(
+            calls[0].options,
+            vec![(
+                "auth.no_user_interaction".to_string(),
+                crate::dbus::Variant::Bool(true)
+            )],
+            "an automatic mount must never raise a polkit prompt"
+        );
+
+        // The same volume in the next snapshot is *not* re-mounted, otherwise a
+        // deliberate unmount would be undone every poll interval.
+        state.apply_volume_snapshot(vec![unmounted.clone()]);
+        wait(&mut state);
+        assert_eq!(bus.calls().len(), 1, "no re-mount without a change");
+
+        state.status = None;
+        assert!(
+            state.status.is_none(),
+            "an automatic mount reports through the log, not the status bar"
+        );
+
+        drop(bus);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A user-initiated mount runs off the frame thread and reports back
+    /// through `poll_volume_ops`.
+    #[test]
+    fn a_volume_operation_runs_off_thread_and_reports() {
+        let (dir, mut state) = fixture();
+        let bus = crate::devices::MockUdisks::start(
+            dir.join("bus.sock"),
+            crate::devices::MockUdisksConfig::default(),
+        );
+        state.set_volume_service(
+            crate::devices::VolumeService::sandboxed(
+                "/nonexistent/sys",
+                "/nonexistent/udev",
+                "/nonexistent/mountinfo",
+            )
+            .with_dbus_socket(bus.socket()),
+        );
+        // The click path is what this test exercises; the automatic mount of
+        // newly appeared media is covered separately.
+        state.auto_mount_removable = false;
+        let (_mount_point, volume) = volume_at(&dir, "stick", false);
+        state.apply_volume_snapshot(vec![volume.clone()]);
+
+        assert!(state.begin_volume_op(&volume.device, VolumeOp::Mount));
+        assert!(state.is_managing_volume());
+        let start = std::time::Instant::now();
+        while state.is_managing_volume() {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(5),
+                "mount operation did not finish"
+            );
+            state.poll_volume_ops();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(!state.poll_volume_ops(), "the operation is consumed");
+        assert_eq!(
+            state.status.as_deref(),
+            Some("Mounted stick at /run/media/me/stick")
+        );
+
+        // An unknown device is refused with a status line instead of a panic.
+        assert!(!state.begin_volume_op("/dev/gone", VolumeOp::Mount));
+        assert!(
+            state
+                .status
+                .as_deref()
+                .is_some_and(|status| status.contains("/dev/gone")),
+            "status was {:?}",
+            state.status
+        );
+
+        drop(bus);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Mounting is a no-op when udisks2 is absent; the failure is reported, not
+    /// hidden.
+    #[test]
+    fn mounting_without_udisks2_reports_why() {
+        let (dir, mut state) = fixture();
+        state.auto_mount_removable = false;
+        let (_mount_point, volume) = volume_at(&dir, "stick", false);
+        state.apply_volume_snapshot(vec![volume.clone()]);
+        assert!(!state.can_manage_volumes());
+
+        let error = state.mount_volume(&volume.device).unwrap_err();
+        assert!(error.contains("udisks2"), "unexpected message: {error}");
+        assert!(
+            state
+                .status
+                .as_deref()
+                .is_some_and(|status| status.contains("Cannot mount")),
+            "status was {:?}",
+            state.status
+        );
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

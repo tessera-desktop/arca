@@ -32,6 +32,7 @@ For project introduction, feature summary, and quick build steps, see the root
 ### Daily Usage & Navigation
 - First-time walkthrough: read [Getting Started Tutorial](tutorials/01-getting-started.md).
 - Path jumping, bookmarks, and tabs: read [How to Navigate and Browse Directories](how-to/navigate-and-browse.md).
+- Plugging in a USB stick or SD card: read [How to Use Removable Volumes](how-to/removable-volumes.md).
 - All keyboard controls: read [Keyboard Shortcuts Reference](reference/keyboard-shortcuts.md).
 
 ### File Management & Trash

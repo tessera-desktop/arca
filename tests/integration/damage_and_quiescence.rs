@@ -458,7 +458,7 @@ fn test_segmented_control_selection_animates_and_terminates() {
                 .with_opts(&LayoutOpts {
                     width: 400.0,
                     height: 60.0,
-                    pad: 8.0,
+                    padding: optics_ui::Insets::all(8.0),
                     cross: Align::Center,
                     ..Default::default()
                 })

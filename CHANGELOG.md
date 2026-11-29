@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.2.19] - 2026-11-29
+
+### Added
+- **User-level removable volume integration via `udisks2` (ADR-0028).** Discovers removable block devices from `/sys/class/block/*`, udev records, and `/proc/self/mountinfo` off the UI thread (`arca-devices` poller), and performs mount, unmount, and eject operations through a zero-dependency pure-`std` system D-Bus client (`arca_engine::dbus`) delegating policy to `org.freedesktop.UDisks2` and polkit.
+- **Sidebar `Devices` section and icons.** Attached removable volumes appear between Places and Bookmarks with USB and eject icons, one-click mount-and-open, drag-and-drop onto mounted rows, and Open / Unmount / Eject context menu actions. Added `docs/how-to/removable-volumes.md` and `auto_mount_removable` configuration support.
+- **`--choose-dirs` CLI flag** for multi-directory file chooser mode alongside `--choose-dir`, `--choose-file`, and `--choose-files`.
+- **Additive range selection (`Ctrl+Shift+Click`)** across Grid, List, and the active Miller column, plus Grid `Shift+Left` / `Shift+Right` horizontal selection extension.
+
+### Changed
+- **Optics `v0.0.93` (ADR-0030).** Synchronized workspace dependencies and CI (`OPTICS_TAG`) with Optics `v0.0.93`. Adopted Optics `v0.0.92` compositional UI primitives: per-edge `LayoutOpts::padding: Insets`, selective `BorderEdges` hairline dividers on chrome bars, post-layout `TextOverflow::Ellipsis` on List/Miller/Preview labels, and analytic `Shadow` tokens on floating menus and modals. `optics-motion` is now imported from `optics_ui::motion` rather than as a separate workspace dependency.
+- **Unified single-source selection model for browsing and FileChooser (ADR-0029).** Retired `ChooserState::selected_paths` so `AppState` is the sole selection authority across Grid, List, Miller, and every `FileChooserMode`. Multi-select choosers display eligible selected counts in the footer, and single-select choosers clamp multi-selection gestures (`Ctrl+Click`, `Shift+Click`, `Shift+Arrow`, `Ctrl+A`) at input time and on accept.
+
+### Fixed
+- **Zero-damage frame quiescence under Optics `v0.0.93` (ADR-0184).** Replaced mid-frame `frame.set_theme()` per-widget styling overrides in `theme.rs`, `toolbar.rs`, `content.rs`, and `chooser.rs` with scoped `frame.push_style()` / `frame.pop_style()`, eliminating the permanent repaint loop (`anim_pending`) triggered by mid-frame theme mutations.
+- **FileChooser multi-selection submission parity.** `Shift+Click`, `Shift+Arrow`, and `Ctrl+A` selections are now submitted faithfully on Accept, plain clicks no longer leave invisible out-of-folder staged files behind, and `OpenDirectory { multiple: true }` submits all highlighted subdirectories.
+
+---
+
 ## [0.2.18] - 2026-11-27
 
 ### Added

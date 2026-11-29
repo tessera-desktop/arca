@@ -31,17 +31,24 @@ To allow multiple file selection:
 arca --choose-files --title "Select Attachments" ~/Pictures
 ```
 
-- Each selected file path is written to standard output on a separate line.
+- Use `Ctrl+Click` to toggle individual files, `Shift+Click` / `Shift+Arrow` to
+  select a contiguous range, `Ctrl+Shift+Click` to add a range, or `Ctrl+A` to
+  select all visible files (directories are automatically excluded on accept).
+- Each selected file path is written to standard output on a separate line (or
+  NUL-delimited with `-0` / `--null`).
 
-### Select a Directory (`--choose-dir`)
+### Select a Directory (`--choose-dir` / `--choose-dirs`)
 
-To prompt the user to choose a folder:
+To prompt the user to choose one or more folders:
 
 ```bash
 DEST=$(arca --choose-dir --title "Choose Destination" ~)
+arca --choose-dirs --title "Choose Folders" ~
 ```
 
-- Only folders can be selected; files are shown dimmed or non-selectable.
+- In `--choose-dirs` (or portal `OpenDirectory` with `multiple: true`), select
+  multiple folders with `Ctrl+Click`, `Shift+Click`, or `Ctrl+A`; if no
+  subfolder is selected, the current directory is returned.
 
 ### Save a File (`--save-file`)
 

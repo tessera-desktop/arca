@@ -24,7 +24,8 @@ Arca 是一个专为 Wayland 构建的高性能文件管理器，也是 Tessera 
 - **安全的文件操作**：双击或 `Enter` 使用默认应用打开文件，新建文件夹（`Ctrl+Shift+N`）自动重名规避，原地安全重命名（`Ctrl+E`/`F2`）绝不覆盖既有文件，遵循 FreeDesktop 规范的回收站/恢复/彻底删除（`Del`/`Shift+Del`），复制/剪切/粘贴（`Ctrl+C/X/V`）完整支持 `text/uri-list` 与 `x-special/gnome-copied-files`，支持应用内及跨应用拖放、多步撤销/重做以及右键上下文菜单；8 MiB 以上的传输在后台线程执行并在状态栏显示进度。
 - **XDG 桌面 Portal 文件选择器**：原生支持桌面 Portal 文件选择器（`arca --chooser-prompt`），遵循 Atrium FileChooser 契约 v1，支持 `OpenFile`、`SaveFile`、`SaveFiles`、`OpenDirectory`、多选、MIME/Glob 过滤、自定义选项控件以及文件覆盖防误触保护；响应在写出前会依据请求进行校验；同时提供独立的命令行文件选择工具（`--choose-file`、`--choose-files`、`--choose-dir`、`--save-file`）。
 - **自适应主题**：实时跟随系统深色/浅色偏好，工具栏外观设置支持在「跟随系统 / 浅色 / 深色」之间自由切换。
-- **持久化配置**：视图模式、隐藏文件显示、排序规则、主题以及书签统一存储于 `~/.config/arca/arca.conf`。
+- **可移动存储卷**：U 盘与 SD 卡插入后自动出现在侧边栏的 **Devices** 区域，由 udisks2 以当前登录用户身份挂载（无需 root、无需 fstab），随后即可像普通目录一样复制、拖放、重命名与移动到回收站；右键可安全卸载或弹出。
+- **持久化配置**：视图模式、隐藏文件显示、排序规则、主题、可移动介质自动挂载以及书签统一存储于 `~/.config/arca/arca.conf`。
 
 ---
 

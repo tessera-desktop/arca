@@ -24,7 +24,8 @@ Arca is a fast file manager for Wayland and a companion application for the Tess
 - **Safe File Operations** — Open with default application, new folder creation (`Ctrl+Shift+N`) with automatic collision resolution, safe inline rename (`Ctrl+E`/`F2`) that never clobbers, FreeDesktop-compliant trash/restore/purge (`Del`/`Shift+Del`), copy/cut/paste (`Ctrl+C/X/V`) honouring `text/uri-list` and `x-special/gnome-copied-files`, drag-and-drop within the app and to/from other applications, multi-step undo/redo, and context menus. Large transfers run on a background worker with progress in the status bar.
 - **XDG Desktop Portal File Chooser** — Native portal file chooser (`arca --chooser-prompt`) speaking Atrium FileChooser contract v1, supporting `OpenFile`, `SaveFile`, `SaveFiles`, `OpenDirectory`, multi-select, glob/MIME filters, custom choice controls, and overwrite warnings; the response is validated against the request before it is emitted. Also usable as a standalone CLI picker (`--choose-file`, `--choose-files`, `--choose-dir`, `--save-file`).
 - **Adaptive Theming** — Follows system light/dark preference live, with toolbar appearance settings supporting System / Light / Dark modes.
-- **Persistent Settings** — View mode, hidden files flag, sort order, theme, and bookmarks remembered in `~/.config/arca/arca.conf`.
+- **Removable Volumes** — USB sticks and SD cards appear under **Devices** in the sidebar and are mounted as the session user through udisks2 (no root, no fstab entry), then browsed with the same copy, drag-and-drop, rename and trash behaviour as any directory. Right-click to unmount or eject safely.
+- **Persistent Settings** — View mode, hidden files flag, sort order, theme, automatic mounting of removable media, and bookmarks remembered in `~/.config/arca/arca.conf`.
 
 ---
 

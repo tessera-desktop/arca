@@ -15,9 +15,12 @@ pub(crate) fn build_toolbar(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
         .with_opts(&LayoutOpts {
             height: 48.0,
             gap: 6.0,
-            pad: 8.0,
+            padding: optics_ui::Insets::xy(10.0, 6.0),
             cross: Align::Center,
             bg: tones.toolbar,
+            border: tones.divider,
+            border_width: 1.0,
+            border_edges: optics_ui::BorderEdges::BOTTOM,
             ..Default::default()
         })
         .show(|frame| {
@@ -46,10 +49,8 @@ pub(crate) fn build_toolbar(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
                 app.location.set(&cwd);
             }
 
-            let prev_theme = frame.theme();
-            let input_theme = prev_theme
+            let input_style = optics_ui::Style::new()
                 .with_bg(tones.input_bg)
-                .with_surface_sunken(tones.input_bg)
                 .with_border(optics_ui::Color::TRANSPARENT)
                 .with_border_width(1.0)
                 .with_corner_radius(8.0)
@@ -58,7 +59,7 @@ pub(crate) fn build_toolbar(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
             icons.icon(frame, ids::Folder, 16.0);
             frame.flex(1.0);
             frame.size_next(0.0, 32.0);
-            frame.set_theme(input_theme);
+            frame.push_style(input_style);
             let loc_resp = frame.textedit(
                 "##location",
                 &mut app.location,
@@ -77,7 +78,7 @@ pub(crate) fn build_toolbar(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
                     app.pending_focus = None;
                 }
             }
-            frame.set_theme(prev_theme);
+            frame.pop_style();
             if loc_resp.changed {
                 app.location_completion = None;
             }
@@ -92,7 +93,7 @@ pub(crate) fn build_toolbar(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
 
             icons.icon(frame, ids::Search, 16.0);
             frame.size_next(180.0, 32.0);
-            frame.set_theme(input_theme);
+            frame.push_style(input_style);
             let changed = frame
                 .textedit(
                     "##filter",
@@ -107,7 +108,7 @@ pub(crate) fn build_toolbar(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
             if app.pending_focus == Some(FocusTarget::Filter) && focus_any(frame, &["##filter"]) {
                 app.pending_focus = None;
             }
-            frame.set_theme(prev_theme);
+            frame.pop_style();
             if changed {
                 app.state.set_filter(app.filter.as_str().into_owned());
             } else if !app.filter_focused_now && app.filter.as_str() != app.state.filter() {
@@ -135,8 +136,7 @@ pub(crate) fn build_toolbar(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
                 .min_item_width(32.0)
                 .compact(true);
 
-            let seg_theme = prev_theme.with_border_width(0.0);
-            frame.set_theme(seg_theme);
+            frame.push_style(optics_ui::Style::new().with_border_width(0.0));
             if control.show(frame, &items, &mut current_idx) {
                 let new_mode = match current_idx {
                     0 => ViewMode::Grid,
@@ -145,7 +145,7 @@ pub(crate) fn build_toolbar(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
                 };
                 app.state.set_view_mode(new_mode);
             }
-            frame.set_theme(prev_theme);
+            frame.pop_style();
 
             frame.size_next(6.0, 0.0);
             frame.spacer(6.0);
