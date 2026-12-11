@@ -18,14 +18,14 @@ rustc --version                  # rustc >= 1.88
 Optics supports both modes and the choice belongs to the build, not to Optics
 (ADR-0014, ADR-0016). Arca's root `Cargo.toml` enables Optics's `static` Cargo
 feature by default so canonical and release builds embed `liboptics_*.a`, while
-a linked `arca-dev` worktree sets `[env] OPTICS_DYNAMIC = "1"` in
+a linked `arca-local` worktree sets `[env] OPTICS_DYNAMIC = "1"` in
 `.cargo/config.toml` for fast shared-library iteration:
 
 | Invocation | Result |
 | :--- | :--- |
 | `cargo build -p arca` (canonical `main`) | static via workspace `static` feature (`liboptics_*.a`); fails with remediation when the host has no archives |
-| `cargo build -p arca` (linked `arca-dev` worktree) | dynamic via `.cargo/config.toml` `[env] OPTICS_DYNAMIC = "1"` (`liboptics_*.so` + relayed `-Wl,-rpath`) |
-| `OPTICS_DYNAMIC=0 cargo build -p arca` (inside `arca-dev`) | disables the worktree dynamic override and verifies the production static closure |
+| `cargo build -p arca` (linked `arca-local` worktree) | dynamic via `.cargo/config.toml` `[env] OPTICS_DYNAMIC = "1"` (`liboptics_*.so` + relayed `-Wl,-rpath`) |
+| `OPTICS_DYNAMIC=0 cargo build -p arca` (inside `arca-local`) | disables the worktree dynamic override and verifies the production static closure |
 | `OPTICS_STATIC=1 cargo build -p arca` | explicitly require the archives |
 | `OPTICS_DYNAMIC=1 cargo build -p arca` | override `static` and force the shared objects |
 
@@ -38,7 +38,7 @@ meson setup ../optics/build ../optics -Dtests=false -Dbuildtype=debugoptimized
 meson compile -C ../optics/build
 ```
 
-When building alongside a local Optics development tree in this `arca-dev` worktree:
+When building alongside a local Optics development tree in this `arca-local` worktree:
 
 ```bash
 cp .cargo/optics-local.toml .cargo/config.toml
@@ -65,7 +65,7 @@ cargo build --release -p arca
 A release artifact must embed the Optics modules (`[INV-BUILD-01]`). Because
 the workspace manifest enables `features = ["static"]` by default, a canonical
 release build embeds them automatically (pass `OPTICS_DYNAMIC=0` if verifying
-from inside `arca-dev`):
+from inside `arca-local`):
 
 ```bash
 cargo build --release -p arca
@@ -124,5 +124,5 @@ cargo clippy --workspace --all-targets -- -D warnings
 ## 5. Runtime Diagnostics
 
 - **Wayland Session**: Arca is a native Wayland client. Ensure `$WAYLAND_DISPLAY` is exported.
-- **Optics Stack**: Canonical `main` and release builds embed the Optics modules via the workspace `static` feature, so `ldd target/release/arca` must not list any `liboptics_*`. A linked `arca-dev` build overrides the mode with `OPTICS_DYNAMIC=1` and links the shared modules through the rpath relay, so `ldd target/debug/arca` lists `liboptics_*.so` and the loader finds them in `../optics/build`. If a shared binary cannot find `liboptics_app.so`, `liboptics_gfx.so`, or `liboptics_ui.so`, check whether the rpath relay is active for an uninstalled tree or whether Optics is installed; canonical static builds avoid runtime lookup entirely.
+- **Optics Stack**: Canonical `main` and release builds embed the Optics modules via the workspace `static` feature, so `ldd target/release/arca` must not list any `liboptics_*`. A linked `arca-local` build overrides the mode with `OPTICS_DYNAMIC=1` and links the shared modules through the rpath relay, so `ldd target/debug/arca` lists `liboptics_*.so` and the loader finds them in `../optics/build`. If a shared binary cannot find `liboptics_app.so`, `liboptics_gfx.so`, or `liboptics_ui.so`, check whether the rpath relay is active for an uninstalled tree or whether Optics is installed; canonical static builds avoid runtime lookup entirely.
 - **Vulkan**: `libvulkan.so.1` and the ICD drivers stay dynamic even in a static Optics build; a missing driver surfaces as a device-creation failure at startup, not as a loader error.

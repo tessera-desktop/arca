@@ -3,7 +3,7 @@
 Arca is a fast file manager for Wayland, companion application for the
 [Tessera](https://github.com/aegis-shell/tessera) desktop, and standalone file
 dialog prompter. It is built on the
-[Optics](https://github.com/aegis-shell/optics) graphics stack (**optics-app**
+[Optics](https://github.com/ming2k/optics) graphics stack (**optics-app**
 application shell · **optics-gfx** Vulkan renderer · **optics-ui** immediate-mode
 UI · **optics-window** platform runtime).
 
@@ -39,6 +39,8 @@ For project introduction, feature summary, and quick build steps, see the root
 - Creating folders, inline rename, copy/paste, and restoring trash: read
   [How to Manage Files and Use Trash](how-to/file-operations-and-trash.md).
 - Quick file inspection (`Space`): read [How to Use Quick Look Preview](how-to/use-quick-look-preview.md).
+- Debugging layout, damage, or focus: read
+  [How to Inspect the UI with DevTools](how-to/inspect-the-ui.md).
 
 ### Portal Chooser & Command-Line
 - Scripting file selection or using as Wayland portal chooser: read

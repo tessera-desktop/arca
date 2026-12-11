@@ -43,3 +43,5 @@ For the record template and guidelines, see [ADR Template](template.md).
 | [0028](0028-user-level-removable-volume-integration.md) | User-Level Removable Volume Integration through udisks2 | Accepted | 2026-11-28 |
 | [0029](0029-unified-selection-model-for-browsing-and-chooser.md) | Unified Single-Source Selection Model for Browsing and FileChooser | Accepted | 2026-11-29 |
 | [0030](0030-synchronize-with-optics-v0.0.93-compositional-ui-and-style-scoping.md) | Synchronize with Optics v0.0.93: Compositional UI Primitives and Scoped Style Quiescence | Accepted | 2026-11-29 |
+| [0031](0031-synchronize-with-optics-v0.0.96-devtools-and-append-only-uploads.md) | Synchronize with Optics v0.0.96: Runtime DevTools, Keyboard-Complete Composites, and Append-Only Thumbnail Uploads | Accepted | 2026-12-03 |
+| [0032](0032-synchronize-with-optics-v0.0.106-safe-api-and-upload-batching.md) | Synchronize with Optics v0.0.106: Safe Rust Surface, Dropped Direct -sys Crates, and Batched Thumbnail Uploads | Accepted | 2026-12-11 |

@@ -88,7 +88,7 @@ The production topology:
   - 100% of its functionality is testable in headless unit test runners without a display server.
 
 ### 2.3 `crates/arca-ui` (Presentation & Viewport Subsystem)
-- **Role**: Presentation and interaction layer built on the Optics stack (`optics-app` application shell, `optics-ui` immediate-mode UI, `optics-window` platform runtime, `optics-gfx` Vulkan renderer, `optics-motion` motion dynamics).
+- **Role**: Presentation and interaction layer built on the Optics stack (`optics-app` application shell, `optics-ui` immediate-mode UI, `optics-window` platform runtime, `optics-gfx` Vulkan renderer, with motion dynamics from `optics_ui::motion`).
 - **Owned Domains**:
   - *Immediate-Mode Render Loop*: Builds the complete frame UI from `AppState` every frame without retaining parallel widget state trees. Arca is pure optics-ui chrome: it installs no host canvas recorder (`optics_app::RecordHost`) and would record an immutable DisplayList rather than touch a live canvas if a custom surface were ever added.
   - *Arena Memory Budget & Virtualization*: Enforces the 1 MiB per-frame widget arena budget of `optics-ui`. All listing views (**Grid**, **List**, **Miller columns**) slice the visible viewport window; only in-view items generate layout nodes and draw commands.
@@ -97,20 +97,20 @@ The production topology:
     - **List View**: Dense tabular rows with sortable column headers (Name, Size, Modified) and selection row highlights.
     - **Miller Columns View**: Parent · active · preview, with the active directory fixed in the centre column; the preview lists the directory under the cursor (read off-thread) or shows a file's details. Spec: [View Modes Reference](../reference/view-modes.md); rationale: ADR-0022.
   - *Tabs Management*: Multi-tab chrome, tab drag-reordering, active tab switching, tab close buttons, and keyboard shortcuts (`Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`, `Ctrl+1..9`).
-  - *Quick Look Preview*: Animated modal inspection overlay triggered by `Space`. Off-thread thumbnail/text rendering, smooth spring and cubic easing via Optics `optics-motion`, bounded memory usage.
+  - *Quick Look Preview*: Animated modal inspection overlay triggered by `Space`. Off-thread thumbnail/text rendering, smooth spring easing via `optics_ui::motion`, bounded memory usage.
   - *Floating Chrome & Modals*: Borderless surfaces adhering to the Tessera design language (`tessera-design`), subtle titlebar with window controls, appearance settings popup (System/Light/Dark), inline rename editing, batch trash confirmation dialogs.
   - *Icon Pipeline*: Bundled SVG icons (`assets/icons/*.svg`) decoded by Arca (`icons/vector.rs`) into optics-ui vector commands and registered per `optics_ui` context via `Ui::register_icon` (ADR-0025), GPU texture uploads via `optics_gfx_image_update_region` with `premultiply: true`.
   - *Headless Frame Verification*: Real frame generation tested via `optics_ui::Ui::headless()`, verifying layouts, keyboard actions, and arena budget without a Wayland compositor.
 - **Subsystem Boundary & Anti-Inversions**:
   - `arca-ui` consumes domain state from `arca-engine`; it never executes disk mutations directly without delegating to `arca-engine::ops`.
-  - Raw `optics_ui_sys` calls (widget focus, clipboard FFI, icon registration) are isolated inside centralized helper modules (`src/icons.rs`, `src/device.rs`, `src/thumbs.rs`).
+  - Direct `-sys` Cargo dependencies are absent; the narrow remaining FFI calls through `optics_ui::sys` / `optics_ui::gfx::sys` (focus, caret blink, reduced-motion query, icon registry probe, append-only thumbnail upload) carry explicit `SAFETY` invariants.
 
 ### 2.4 `crates/arca` (Unified Executable Entry Point)
 - **Role**: Unified binary entrypoint, CLI argument parser, and runtime posture selector.
 - **Owned Domains**:
-  - *Interactive Desktop Mode*: Initializes logging, loads config, instantiates `AppState`, registers icons, and launches the event loop via `optics_app::Application::run_with_lifecycle` with no host canvas recorder (pure optics-ui chrome).
+  - *Interactive Desktop Mode*: Initializes logging, loads config, instantiates `AppState`, registers icons, and launches the event loop through `arca_ui::run`, which drives the `optics_app::Application` lifecycle builder with no host canvas recorder (pure optics-ui chrome).
   - *Portal Chooser Prompter Mode (`--chooser-prompt`)*: Standalone prompter process invoked by desktop portal daemons over stdio. Reads JSON request envelope from `stdin`, displays focused modal picker window, emits a single JSON response envelope to `stdout`, and terminates cleanly.
-  - *Standalone CLI Picker Modes*: `--choose-file`, `--choose-files`, `--choose-dir`, `--save-file` returning selected path(s) to stdout for shell scripts.
+  - *Standalone CLI Picker Modes*: `--choose-file`, `--choose-files`, `--choose-dir`, `--choose-dirs`, `--save-file` returning selected path(s) to stdout for shell scripts.
 - **Subsystem Boundary & Anti-Inversions**:
   - `arca` is a thin binary orchestrator; all reusable rendering logic resides in `arca-ui`, and all state logic resides in `arca-engine`.
 
@@ -130,9 +130,7 @@ arca (binary)
   │     ├── arca-xdg
   │     ├── optics-app (application shell)
   │     ├── optics-window (window/platform)
-  │     ├── optics-ui, optics-ui-sys
-  │     ├── optics-gfx-sys
-  │     └── optics-motion (pure Rust; no -sys crate)
+  │     └── optics-ui (immediate-mode UI, motion, and re-exported `sys`/`gfx::sys` escape hatches)
   ├── arca-engine
   └── optics-app (lifecycle shell; relays the shared-branch rpaths)
 ```
@@ -140,8 +138,8 @@ arca (binary)
 | Source Crate | Permitted Dependencies | Forbidden Dependencies |
 | :--- | :--- | :--- |
 | **`arca-xdg`** | Rust `std` only | `arca-engine`, `arca-ui`, `arca`, external crates |
-| **`arca-engine`** | `arca-xdg`, `image`, `serde`, `serde_json` | `arca-ui`, `arca`, any Optics crate (`optics-app`, `optics-gfx`, `optics-ui`, `optics-window`, `optics-text`, `optics-motion`, `optics`) |
-| **`arca-ui`** | `arca-engine`, `arca-xdg`, Optics (`optics-app`, `optics-ui`, `optics-ui-sys`, `optics-window`, `optics-gfx-sys`, `optics-motion`) | `arca` (entrypoint) |
+| **`arca-engine`** | `arca-xdg`, `image`, `serde`, `serde_json` | `arca-ui`, `arca`, any Optics crate (`optics-app`, `optics-gfx`, `optics-ui`, `optics-window`, `optics-text`, `optics`) |
+| **`arca-ui`** | `arca-engine`, `arca-xdg`, Optics (`optics-app`, `optics-ui`, `optics-window`) | `arca` (entrypoint) |
 | **`arca`** | `arca-ui`, `arca-engine`, `optics-app` | Direct internal UI view modules |
 
 ---
@@ -154,7 +152,7 @@ arca (binary)
 | **`[INV-ARCH-02]`** | Engine Headless Purity | `arca-engine` must never link GUI or Wayland libraries. | `architecture::engine_layer_never_links_the_graphics_stack` and CI job `architecture` |
 | **`[INV-ARCH-03]`** | Concentric Dependency Direction | Outer layers may depend inward only; no cycles, and production crates never depend on test infrastructure. | `architecture::dependency_direction_is_concentric`, `architecture::production_crates_do_not_depend_on_test_infrastructure` |
 | **`[INV-UI-01]`** | 1 MiB Frame Arena Budget | Viewport rendering must never exceed the optics-ui 1 MiB arena memory limit. | `virtualization::large_directory_does_not_overflow_frame_arena_in_any_view`, `virtualization::scrolled_large_listing_builds_only_visible_rows` (CI job `test`) |
-| **`[INV-UI-02]`** | Motion Math Centralization | Easing curves and spring dynamics must delegate to `optics-motion`. | Elimination of private approach/clamping math; ADR-0004 |
+| **`[INV-UI-02]`** | Motion Math Centralization | Easing curves and spring dynamics must delegate to `optics_ui::motion`. | Elimination of private approach/clamping math; ADR-0004 |
 | **`[INV-UI-03]`** | Legible Text | Body text must meet WCAG AA (4.5:1) on its surface in both schemes. | `theme::contrast_tests::*` |
 | **`[INV-UI-04]`** | Interaction Latency | A directory open must not request a synchronous XDG activation token or read the directory on the interactive frame thread; double-clicks are identified by entry absolute path; repetitive clicking must stay bounded and return to zero damage. | `app::tests::double_click_into_directory_does_not_panic_on_stale_rows`, `app::tests::double_click_does_not_cross_a_navigation_to_a_different_entry`, `state::tests::async_navigation*`, `ui_flows::asynchronous_navigation_*`, `observability_ui::interactive_navigation_keeps_blocking_reads_off_the_ui_thread`, `interaction_stress::*`, `damage_and_quiescence::*`; [Interaction Latency](interaction-latency.md), [ADR-0020](../adr/0020-asynchronous-directory-navigation.md) |
 | **`[INV-OPS-01]`** | Non-Destructive Trash | Deletions must generate compliant FreeDesktop `.trashinfo` metadata, recording the deleted path itself (never a symlink's target). | `trash::tests::test_trash_roundtrip`, `trash::tests::trashing_a_symlink_records_the_link_path` |
@@ -171,4 +169,4 @@ arca (binary)
 | **`[INV-DATA-02]`** | Transfer Payload Parity | Drops accept the same interchange formats the clipboard emits (`text/uri-list`, `x-special/gnome-copied-files`, bare paths). | `state::tests::drop_transfers_every_item_in_a_uri_list_payload`, `clipboard::tests::*` |
 | **`[INV-DOC-01]`** | Code-to-Doc Parity | Every CLI flag, config key, sort value and key binding appears in its reference. | `scripts/check-docs.py` (CI job `docs`) |
 | **`[INV-CLI-01]`** | Unified Binary Singleton | `arca` is the sole public executable binary. | Cargo workspace root manifest binary configuration |
-| **`[INV-BUILD-01]`** | Release Link Mode | The *release* `arca` binary must embed the Optics native stack: no `liboptics_*.so` `DT_NEEDED` entry, no Optics runpath, and `optics_app_run` in the symbol table (or, for a stripped artifact, surviving `optics_*` references). Linked `dev` worktrees override to dynamic via `[env] OPTICS_DYNAMIC = "1"`. | Workspace enables `features = ["static"]` by default; CI job `test` gates `cargo build --release -p arca` with `scripts/check-optics-link.sh --expect static` and `OPTICS_DYNAMIC=1` with `--expect dynamic`; ADR-0014, amended by ADR-0015 and ADR-0016 |
+| **`[INV-BUILD-01]`** | Release Link Mode | The *release* `arca` binary must embed the Optics native stack: no `liboptics_*.so` `DT_NEEDED` entry, no Optics runpath, and `optics_app_run` in the symbol table (or, for a stripped artifact, surviving `optics_*` references). Linked `local` worktrees override to dynamic via `[env] OPTICS_DYNAMIC = "1"`. | Workspace enables `features = ["static"]` by default; CI job `test` gates `cargo build --release -p arca` with `scripts/check-optics-link.sh --expect static` and `OPTICS_DYNAMIC=1` with `--expect dynamic`; ADR-0014, amended by ADR-0015 and ADR-0016 |

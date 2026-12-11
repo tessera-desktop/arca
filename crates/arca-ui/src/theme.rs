@@ -1,9 +1,9 @@
 //! Arca's visual system. Colours and geometry mirror the tessera-design
-//! application tokens (`../tessera-dev/crates/tessera-design`) — Arca ships as a
+//! application tokens (`../tessera-local/crates/tessera-design`) — Arca ships as a
 //! companion application for the tessera desktop, so both colour schemes read
 //! as the same product while remaining contrast-safe.
 
-use optics_ui::{Align, Color, CornerRadii, Frame, LabelOpts, LayoutOpts, Shadow, Theme};
+use optics_ui::{Align, Color, CornerRadii, Frame, Insets, Shadow, Theme};
 
 #[derive(Clone, Copy)]
 pub struct Tones {
@@ -154,6 +154,9 @@ pub fn branded_theme(dark: bool) -> Theme {
             .with_surface(Color::rgba(35, 40, 56, 255))
             .with_surface_sunken(Color::rgba(21, 24, 35, 255))
             .with_surface_elevated(Color::rgba(41, 47, 65, 255))
+            .with_success(Color::rgba(74, 222, 128, 255))
+            .with_warning(Color::rgba(251, 191, 36, 255))
+            .with_overlay_shadow(Shadow::new(0.0, 6.0, 18.0, 0.0, Color::rgba(0, 0, 0, 110)))
     } else {
         base.with_bg(Color::rgba(243, 245, 249, 255))
             .with_fg(Color::rgba(29, 33, 44, 255))
@@ -169,13 +172,24 @@ pub fn branded_theme(dark: bool) -> Theme {
             .with_surface(Color::rgba(255, 255, 255, 255))
             .with_surface_sunken(Color::rgba(233, 236, 244, 255))
             .with_surface_elevated(Color::rgba(255, 255, 255, 255))
+            .with_success(Color::rgba(22, 163, 74, 255))
+            .with_warning(Color::rgba(217, 119, 6, 255))
+            .with_overlay_shadow(Shadow::new(
+                0.0,
+                6.0,
+                16.0,
+                0.0,
+                Color::rgba(15, 20, 35, 38),
+            ))
     };
-    // Geometry follows the tessera control/hairline/scrollbar tokens. No
-    // active_indicator_width: the accent rail is off-language for tessera
-    // applications, and it defaults to 0 in optics-ui.
+    // Geometry follows the tessera control/scrollbar tokens. Arca is
+    // borderless: border_width 0 drops the outlines optics-ui draws from the
+    // theme (menus, segmented controls, buttons, inputs, tooltips); floating
+    // surfaces separate by shadow. No active_indicator_width: the accent rail
+    // is off-language for tessera applications, and it defaults to 0.
     colored
         .with_corner_radius(8.0)
-        .with_border_width(1.0)
+        .with_border_width(0.0)
         .with_scrollbar_width(SCROLLBAR_W)
         .with_scrollbar_radius(2.5)
         .with_font_size(14.0)
@@ -183,39 +197,20 @@ pub fn branded_theme(dark: bool) -> Theme {
 }
 
 pub fn label_colored(frame: &mut Frame, text: &str, color: Color) {
-    frame.push_style(optics_ui::Style::new().with_fg(color));
-    frame.label(text);
-    frame.pop_style();
+    frame.text(text).color(color).show();
 }
 
 /// Muted/coloured text for fixed-height chrome (status bar, section
 /// headers, list metadata). The compact variant draws vertically centred in
 /// its slot — the regular padded label would overflow small boxes downward.
 pub fn label_colored_sized(frame: &mut Frame, text: &str, size: f32, color: Color) {
-    frame.push_style(optics_ui::Style::new().with_fg(color));
-    frame.label_with(
-        text,
-        &LabelOpts {
-            size,
-            ..Default::default()
-        },
-    );
-    frame.pop_style();
+    frame.text(text).size(size).color(color).show();
 }
 
 /// Like [`label_colored_sized`], truncating with post-layout ellipsis when its
 /// flex container narrows (Optics ADR-0180).
 pub fn label_colored_sized_ellipsis(frame: &mut Frame, text: &str, size: f32, color: Color) {
-    frame.push_style(optics_ui::Style::new().with_fg(color));
-    frame.label_with(
-        text,
-        &LabelOpts {
-            size,
-            overflow: optics_ui::TextOverflow::Ellipsis,
-            ..Default::default()
-        },
-    );
-    frame.pop_style();
+    frame.text(text).size(size).color(color).ellipsis().show();
 }
 
 /// Wrapped label with custom text color and optional pill background.
@@ -229,34 +224,23 @@ pub(crate) fn label_centered_styled(
     bg: Color,
 ) {
     let lines = break_lines(frame, text, size, max_width, max_lines);
-    frame.push_style(optics_ui::Style::new().with_fg(fg));
-    let has_bg = (bg.raw() & 0xFF000000) != 0;
+    let has_bg = bg.a() > 0;
     frame
         .column()
-        .with_opts(&LayoutOpts {
-            gap: 2.0,
-            padding: if has_bg {
-                optics_ui::Insets::xy(6.0, 2.0)
-            } else {
-                optics_ui::Insets::ZERO
-            },
-            bg,
-            corner_radii: CornerRadii::uniform(4.0),
-            cross: Align::Center,
-            ..Default::default()
+        .gap(2.0)
+        .padding(if has_bg {
+            Insets::xy(6.0, 2.0)
+        } else {
+            Insets::ZERO
         })
+        .bg(bg)
+        .corner_radii(CornerRadii::uniform(4.0))
+        .cross(Align::Center)
         .show(|frame| {
             for line in lines {
-                frame.label_with(
-                    &line,
-                    &LabelOpts {
-                        size,
-                        ..Default::default()
-                    },
-                );
+                frame.text(&line).size(size).color(fg).show();
             }
         });
-    frame.pop_style();
 }
 
 /// Split `text` into at most `max_lines` lines that each fit `max_width`.

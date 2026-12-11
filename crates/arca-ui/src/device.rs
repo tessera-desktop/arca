@@ -7,10 +7,12 @@
 
 use std::sync::atomic::{AtomicPtr, Ordering};
 
-static DEVICE: AtomicPtr<optics_gfx_sys::optics_gfx_device> = AtomicPtr::new(std::ptr::null_mut());
+use optics_ui::gfx::{self, sys as gfx_sys};
+
+static DEVICE: AtomicPtr<gfx_sys::optics_gfx_device> = AtomicPtr::new(std::ptr::null_mut());
 
 /// Called from the optics-app lifecycle start callback (see `lib.rs::run`).
-pub(crate) fn set_device(device: *mut optics_gfx_sys::optics_gfx_device) {
+pub(crate) fn set_device(device: *mut gfx_sys::optics_gfx_device) {
     DEVICE.store(device, Ordering::Release);
 }
 
@@ -19,9 +21,18 @@ pub(crate) fn clear_device() {
     DEVICE.store(std::ptr::null_mut(), Ordering::Release);
 }
 
-pub(crate) fn device() -> Option<*mut optics_gfx_sys::optics_gfx_device> {
+pub(crate) fn device() -> Option<*mut gfx_sys::optics_gfx_device> {
     let ptr = DEVICE.load(Ordering::Acquire);
     if ptr.is_null() { None } else { Some(ptr) }
+}
+
+/// Non-owning view of the live graphics device, for safe `optics_gfx::Device`
+/// operations such as batched upload scopes.
+pub(crate) fn borrowed() -> Option<gfx::Device> {
+    let ptr = device()?;
+    // SAFETY: the pointer is cleared in `on_stop` before the window tears down
+    // the device, and `Device::borrow_raw` never releases the handle on drop.
+    Some(unsafe { gfx::Device::borrow_raw(ptr) })
 }
 
 #[cfg(test)]
@@ -48,7 +59,7 @@ mod tests {
 
         // A dangling-but-non-null address is enough: the accessors only move
         // the pointer and test it for null, they never dereference it.
-        let fake = 0x1000usize as *mut optics_gfx_sys::optics_gfx_device;
+        let fake = 0x1000usize as *mut gfx_sys::optics_gfx_device;
         set_device(fake);
         assert_eq!(device(), Some(fake), "the pointer is handed back verbatim");
 

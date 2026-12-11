@@ -24,7 +24,7 @@ dependencies across layer boundaries are prohibited:
 │  Layer 3: Presentation & Viewport (`crates/arca-ui`)         │
 │  - Optics shell (`optics-app`) · UI (`optics-ui`)            │
 │  - Platform runtime (`optics-window`)                        │
-│  - Rendering (`optics-gfx`) · motion (`optics-motion`)       │
+│  - Rendering (`optics-gfx`) · motion (`optics_ui::motion`)   │
 │  - Virtualized directory listing views (Grid, List, Miller)  │
 │  - Animated Quick Look preview & borderless floating chrome  │
 ├──────────────────────────────────────────────────────────────┤

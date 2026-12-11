@@ -3,6 +3,8 @@ name = "arca-ui"
 description = "Arca file manager UI layer, built on the optics stack (optics-app/optics-ui/optics-window)"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
@@ -11,8 +13,6 @@ arca-engine.workspace = true
 arca-xdg.workspace = true
 optics-window.workspace = true
 optics-ui.workspace = true
-optics-ui-sys.workspace = true
-optics-gfx-sys.workspace = true
 log.workspace = true
 roxmltree.workspace = true
 svgtypes.workspace = true

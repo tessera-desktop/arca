@@ -1,6 +1,6 @@
 //! Compact status and keyboard-discovery bar.
 
-use optics_ui::{Align, Frame, LayoutOpts};
+use optics_ui::{Align, BorderEdges, Frame, Insets};
 
 use arca_engine::AppState;
 
@@ -45,6 +45,13 @@ fn summary(state: &AppState) -> String {
 pub(crate) fn build_statusbar(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
     let left = summary(&app.state);
 
+    let transfer_progress = app
+        .state
+        .io_engine
+        .current_progress
+        .as_ref()
+        .map(|prog| (prog.percent() / 100.0).clamp(0.0, 1.0));
+
     let right = if let Some(prog) = &app.state.io_engine.current_progress {
         format!(
             "Transferring {}: {:.0}% ({}/{})",
@@ -62,23 +69,27 @@ pub(crate) fn build_statusbar(app: &mut UiApp, frame: &mut Frame, tones: &Tones)
             }
         })
     };
-    frame.size_next(0.0, 32.0);
     frame
         .row()
-        .with_opts(&LayoutOpts {
-            height: 32.0,
-            gap: 12.0,
-            padding: optics_ui::Insets::xy(12.0, 4.0),
-            cross: Align::Center,
-            bg: tones.status_bar,
-            border: tones.divider,
-            border_width: 1.0,
-            border_edges: optics_ui::BorderEdges::TOP,
-            ..Default::default()
-        })
+        .height(32.0)
+        .gap(12.0)
+        .padding(Insets::xy(12.0, 4.0))
+        .cross(Align::Center)
+        .bg(tones.status_bar)
+        .border(tones.divider)
+        .border_width(1.0)
+        .border_edges(BorderEdges::TOP)
         .show(|frame| {
-            frame.flex(1.0);
-            theme::label_colored_sized_ellipsis(frame, &left, 11.5, tones.muted);
+            frame
+                .text(&left)
+                .flex(1.0)
+                .size(11.5)
+                .color(tones.muted)
+                .ellipsis()
+                .show();
+            if let Some(fraction) = transfer_progress {
+                frame.progress(fraction, 96.0, 6.0);
+            }
             theme::label_colored_sized(frame, &right, 11.5, tones.muted);
         });
 }

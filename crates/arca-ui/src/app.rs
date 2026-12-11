@@ -5,7 +5,9 @@ use std::time::Instant;
 use arca_engine::chooser::FileChooserMode;
 use arca_engine::config::{ThemeMode, ViewMode};
 use arca_engine::state::AppState;
-use optics_ui::{Align, CornerRadii, Frame, Input, LayoutOpts, Rect, TextBuf, Ui};
+use optics_ui::{
+    Align, CornerRadii, Frame, Input, Insets, LayoutOpts, MouseButton, Rect, TextBuf, Ui,
+};
 
 use crate::chooser::{self, ChooserState};
 use crate::icons::{IconSet, ids};
@@ -171,9 +173,12 @@ pub struct UiApp {
     /// avoiding redundant per-frame `set_theme` FFI calls in steady state
     /// (Optics ADR-0184).
     applied_dark: Option<bool>,
+    /// Last non-empty status string forwarded to Optics' live-region
+    /// announcement channel (Optics v0.0.94, ADR-0191).
+    last_announced_status: Option<String>,
     /// Arca's glyphs, registered on the `optics_ui` context that builds this
     /// app's frames ([`UiApp::start`]). Ids are only meaningful on that
-    /// context; until registration every glyph is `OPTICS_UI_ICON_NONE`.
+    /// context; until registration every glyph is `IconId::NONE`.
     pub(crate) icons: IconSet,
     /// Test-only observation point: an activation token must never be requested
     /// merely to navigate into a directory (the request can block the UI thread
@@ -199,12 +204,12 @@ pub(crate) fn focus_any(frame: &mut Frame, labels: &[&str]) -> bool {
         };
         // SAFETY: the frame is live inside the build callback and `label` is
         // NUL-terminated. `optics_ui_current_id` only reads the context's id map.
-        let id = unsafe { optics_ui_sys::optics_ui_current_id(frame.as_raw(), label.as_ptr()) };
+        let id = unsafe { optics_ui::sys::optics_ui_current_id(frame.as_raw(), label.as_ptr()) };
         if id == 0 {
             continue;
         }
         // SAFETY: the frame is live and `id` was resolved against this context.
-        unsafe { optics_ui_sys::optics_ui_set_focus(frame.as_raw(), id) };
+        unsafe { optics_ui::sys::optics_ui_set_focus(frame.as_raw(), id) };
         return true;
     }
     false
@@ -213,7 +218,7 @@ pub(crate) fn focus_any(frame: &mut Frame, labels: &[&str]) -> bool {
 /// Release keyboard focus from whatever widget holds it.
 pub(crate) fn clear_focus(frame: &mut Frame) {
     // SAFETY: the frame is live inside the build callback; 0 is "no widget".
-    unsafe { optics_ui_sys::optics_ui_set_focus(frame.as_raw(), 0) };
+    unsafe { optics_ui::sys::optics_ui_set_focus(frame.as_raw(), 0) };
 }
 
 impl UiApp {
@@ -309,6 +314,7 @@ impl UiApp {
             pending_paste: false,
             caret_blink_reduced: None,
             applied_dark: None,
+            last_announced_status: None,
             mods: 0,
             fullscreen: false,
             close_requested: false,
@@ -370,12 +376,12 @@ impl UiApp {
         arca_engine::telemetry::span::mark_ui_thread();
         let _frame = arca_engine::telemetry::watchdog::FrameGuard::begin();
         self.show_alert_notice();
-        let display = input.as_raw().display_size;
-        self.viewport = (display.x, display.y);
-        self.cursor_pos = (input.as_raw().cursor.x, input.as_raw().cursor.y);
+        let display = input.display_size();
+        self.viewport = display;
+        self.cursor_pos = input.cursor();
         self.hovered_grid_index = self.next_hovered_grid_index.take();
-        self.mods = input.as_raw().mods;
-        let mouse_down = input.as_raw().mouse_down[0];
+        self.mods = input.mods();
+        let mouse_down = input.mouse_down(MouseButton::Left);
 
         // Resolve the modifier before borrowing the drag, so the immutable
         // `drop_action()` call cannot overlap the mutable drag borrow.
@@ -433,7 +439,7 @@ impl UiApp {
             optics_window::window_restore();
             if let Some(ref token) = req.activation_token {
                 // `arca-ipc-v2` forwards `XDG_ACTIVATION_TOKEN` to the UI
-                // boundary; `optics-window` v0.0.93 does not yet expose
+                // boundary; `optics-window` does not yet expose
                 // `xdg_activation_v1::activate(token)`, so fall back to
                 // `window_focus()` until that binding lands (ADR-0023).
                 log::debug!(
@@ -470,16 +476,12 @@ impl UiApp {
         self.thumbs.drain_uploads();
 
         let tones = Tones::from_theme(&frame.theme());
-        frame.size_next(display.x, display.y);
         frame
             .column()
-            .with_opts(&LayoutOpts {
-                width: display.x,
-                height: display.y,
-                cross: Align::Stretch,
-                bg: tones.window,
-                ..Default::default()
-            })
+            .width(display.0)
+            .height(display.1)
+            .cross(Align::Stretch)
+            .bg(tones.window)
             .show(|frame| {
                 if self.chooser.is_some() {
                     chooser::build_chooser_header(self, frame, input, &tones);
@@ -488,8 +490,7 @@ impl UiApp {
                 }
                 toolbar::build_toolbar(self, frame, &tones);
 
-                frame.flex(1.0);
-                frame.row().show(|frame| {
+                frame.row().flex(1.0).show(|frame| {
                     sidebar::build_sidebar(self, frame, &tones);
                     content::build_content(self, frame, &tones);
                 });
@@ -502,7 +503,6 @@ impl UiApp {
             });
 
         if self.chooser.is_some() {
-            chooser::build_filter_popover(self, frame, &tones);
             chooser::build_overwrite_modal(self, frame, &tones);
         } else {
             menus::build_ctx_menu(self, frame, &tones);
@@ -519,7 +519,8 @@ impl UiApp {
                 &tones,
             );
         }
-        self.build_drag_preview(frame, &tones);
+        self.build_drag_preview(frame);
+        self.announce_status_change(frame);
         self.finish_frame();
     }
 
@@ -556,7 +557,7 @@ impl UiApp {
         }
     }
 
-    fn build_drag_preview(&self, frame: &mut Frame, tones: &Tones) {
+    fn build_drag_preview(&self, frame: &mut Frame) {
         let icons = self.icons;
         let Some(drag) = &self.active_drag else {
             return;
@@ -581,30 +582,21 @@ impl UiApp {
                 interactive: false,
                 layout: LayoutOpts {
                     gap: 6.0,
-                    padding: optics_ui::Insets::all(6.0),
+                    padding: Insets::all(6.0),
                     cross: Align::Center,
                     bg: optics_ui::Color::rgba(22, 27, 40, 225),
-                    border: tones.selected,
-                    border_width: 1.0,
                     corner_radii: CornerRadii::uniform(7.0),
                     ..Default::default()
                 },
                 ..Default::default()
             },
             |frame| {
-                frame
-                    .row()
-                    .with_opts(&LayoutOpts {
-                        gap: 6.0,
-                        cross: Align::Center,
-                        ..Default::default()
-                    })
-                    .show(|frame| {
-                        let icon_id = if drag.is_dir { ids::Folder } else { ids::File };
-                        icons.icon(frame, icon_id, 16.0);
-                        let fg = frame.theme().fg();
-                        theme::label_colored_sized(frame, &drag.name, 12.0, fg);
-                    });
+                frame.row().gap(6.0).cross(Align::Center).show(|frame| {
+                    let icon_id = if drag.is_dir { ids::Folder } else { ids::File };
+                    icons.icon(frame, icon_id, 16.0);
+                    let fg = frame.theme().fg();
+                    theme::label_colored_sized(frame, &drag.name, 12.0, fg);
+                });
             },
         );
     }
@@ -625,12 +617,12 @@ impl UiApp {
             optics_ui::DEFAULT_CARET_BLINK_PERIOD_S
         };
         // SAFETY: the frame is live inside the build callback.
-        unsafe { optics_ui_sys::optics_ui_set_caret_blink(frame.as_raw(), period) };
+        unsafe { optics_ui::sys::optics_ui_set_caret_blink(frame.as_raw(), period) };
     }
 
     fn prefers_dark(&self) -> bool {
         match self.state.theme {
-            ThemeMode::System => optics_window::system_prefers_dark(),
+            ThemeMode::System => optics_app::Application::prefers_dark(),
             ThemeMode::Light => false,
             ThemeMode::Dark => true,
         }
@@ -641,6 +633,16 @@ impl UiApp {
         if self.applied_dark != Some(dark) {
             frame.set_theme(theme::branded_theme(dark));
             self.applied_dark = Some(dark);
+        }
+    }
+
+    fn announce_status_change(&mut self, frame: &mut Frame) {
+        let current = self.state.status.as_deref().filter(|s| !s.is_empty());
+        if current != self.last_announced_status.as_deref() {
+            if let Some(msg) = current {
+                frame.announce(msg, optics_ui::AnnouncementPriority::Polite);
+            }
+            self.last_announced_status = current.map(str::to_owned);
         }
     }
 
@@ -800,7 +802,7 @@ impl UiApp {
             let next = state.candidates[next_idx].clone();
             state.candidate_idx = next_idx;
             self.location.set(&next);
-            frame.textedit_set_caret("##location", next.len() as u32);
+            frame.textedit_set_caret("location", next.len() as u32);
             self.state.set_status(format!(
                 "[{}/{}] {} (Tab to cycle)",
                 next_idx + 1,
@@ -813,7 +815,7 @@ impl UiApp {
         if let Some(comp) = arca_engine::complete_path(self.state.cwd(), &current) {
             if comp.completed != current {
                 self.location.set(&comp.completed);
-                frame.textedit_set_caret("##location", comp.completed.len() as u32);
+                frame.textedit_set_caret("location", comp.completed.len() as u32);
                 let cand_len = comp.candidates.len();
                 if cand_len > 1 {
                     self.state.set_status(format!(
@@ -840,7 +842,7 @@ impl UiApp {
             } else if !comp.candidates.is_empty() {
                 let first = comp.candidates[0].clone();
                 self.location.set(&first);
-                frame.textedit_set_caret("##location", first.len() as u32);
+                frame.textedit_set_caret("location", first.len() as u32);
                 self.state.set_status(format!(
                     "[1/{}] {} (Tab to cycle)",
                     comp.candidates.len(),
@@ -1065,6 +1067,18 @@ impl UiApp {
         });
     }
 
+    /// Zero-size anchor at the pointer, for menus opened by a right click.
+    /// Anchored placement opens below this point, flips above it when the
+    /// menu would overflow the window bottom, and clamps onto the window.
+    pub(crate) fn pointer_anchor(&self) -> Rect {
+        Rect {
+            x: self.cursor_pos.0,
+            y: self.cursor_pos.1,
+            w: 0.0,
+            h: 0.0,
+        }
+    }
+
     pub(crate) fn open_sidebar_menu(&mut self, path: &str, is_folder: bool, anchor: Rect) {
         self.sidebar_menu = Some(SidebarMenu {
             path: path.to_string(),
@@ -1186,8 +1200,8 @@ impl UiApp {
     }
 
     fn handle_keys(&mut self, frame: &mut Frame, input: &Input) {
-        let raw = input.as_raw();
-        let mods = raw.mods;
+        let mods = input.mods();
+        let shortcut_mod = frame.key_convention().shortcut_mod();
         let chooser_save_focused = self
             .chooser
             .as_ref()
@@ -1199,10 +1213,7 @@ impl UiApp {
             || self.renaming.is_some()
             || chooser_save_focused;
 
-        for ev in &raw.keys[..raw.key_count as usize] {
-            if !ev.pressed {
-                continue;
-            }
+        for ev in input.pressed_keys() {
             let key = ev.key;
 
             if key == optics_ui::key::ESCAPE {
@@ -1220,7 +1231,7 @@ impl UiApp {
                     frame.consume_key(optics_ui::key::ESCAPE);
                     if let Some(comp) = self.location_completion.take() {
                         self.location.set(&comp.original_input);
-                        frame.textedit_set_caret("##location", comp.original_input.len() as u32);
+                        frame.textedit_set_caret("location", comp.original_input.len() as u32);
                         self.state.set_status(String::new());
                     } else {
                         self.location.set(self.state.cwd());
@@ -1253,12 +1264,15 @@ impl UiApp {
                     continue;
                 }
                 if let Some(chooser) = &mut self.chooser {
-                    frame.consume_key(optics_ui::key::ESCAPE);
                     if chooser.overwrite_confirm.is_some() {
+                        frame.consume_key(optics_ui::key::ESCAPE);
+                        frame.place_close(chooser::CHOOSER_OVERWRITE_MODAL);
                         chooser.overwrite_confirm = None;
-                    } else if chooser.filter_menu_open {
-                        chooser.filter_menu_open = false;
+                    } else if frame.has_open_overlay() {
+                        // A ComboBox popup is open; leave Escape unconsumed so
+                        // optics-ui's transient pass dismisses it cleanly.
                     } else {
+                        frame.consume_key(optics_ui::key::ESCAPE);
                         chooser.cancel();
                         optics_window::window_close();
                     }
@@ -1280,12 +1294,30 @@ impl UiApp {
                 continue;
             }
 
+            let shortcut = mods & shortcut_mod != 0;
             let ctrl = mods & optics_ui::mods::CTRL != 0;
             let alt = mods & optics_ui::mods::ALT != 0;
             let shift = mods & optics_ui::mods::SHIFT != 0;
             let extend_selection = shift && self.allows_multi_selection();
 
-            const KEY_SPACE: i32 = b' ' as i32;
+            const KEY_SPACE: i32 = optics_ui::key::char(' ');
+            const KEY_R: i32 = optics_ui::key::char('r');
+            const KEY_H: i32 = optics_ui::key::char('h');
+            const KEY_L: i32 = optics_ui::key::char('l');
+            const KEY_F: i32 = optics_ui::key::char('f');
+            const KEY_T: i32 = optics_ui::key::char('t');
+            const KEY_W: i32 = optics_ui::key::char('w');
+            const KEY_Z: i32 = optics_ui::key::char('z');
+            const KEY_Y: i32 = optics_ui::key::char('y');
+            const KEY_A: i32 = optics_ui::key::char('a');
+            const KEY_N: i32 = optics_ui::key::char('n');
+            const KEY_E: i32 = optics_ui::key::char('e');
+            const KEY_C: i32 = optics_ui::key::char('c');
+            const KEY_X: i32 = optics_ui::key::char('x');
+            const KEY_V: i32 = optics_ui::key::char('v');
+            const KEY_Q: i32 = optics_ui::key::char('q');
+            const KEY_1: i32 = optics_ui::key::char('1');
+            const KEY_9: i32 = optics_ui::key::char('9');
 
             match key {
                 optics_ui::key::TAB if ctrl && self.chooser.is_none() => {
@@ -1296,22 +1328,24 @@ impl UiApp {
                 optics_ui::key::LEFT if alt => self.go_back(),
                 optics_ui::key::RIGHT if alt => self.go_forward(),
                 optics_ui::key::UP if alt => self.go_up(),
-                optics_ui::key::BACKSPACE if !ctrl && !alt => self.go_up(),
-                optics_ui::key::LEFT if !ctrl && !alt && self.state.view_mode == ViewMode::Grid => {
+                optics_ui::key::BACKSPACE if !shortcut && !alt => self.go_up(),
+                optics_ui::key::LEFT
+                    if !shortcut && !alt && self.state.view_mode == ViewMode::Grid =>
+                {
                     self.state.move_selection_ext(-1, extend_selection)
                 }
                 optics_ui::key::RIGHT
-                    if !ctrl && !alt && self.state.view_mode == ViewMode::Grid =>
+                    if !shortcut && !alt && self.state.view_mode == ViewMode::Grid =>
                 {
                     self.state.move_selection_ext(1, extend_selection)
                 }
                 optics_ui::key::LEFT
-                    if !ctrl && !alt && self.state.view_mode == ViewMode::Miller =>
+                    if !shortcut && !alt && self.state.view_mode == ViewMode::Miller =>
                 {
                     self.go_up()
                 }
                 optics_ui::key::RIGHT
-                    if !ctrl && !alt && self.state.view_mode == ViewMode::Miller =>
+                    if !shortcut && !alt && self.state.view_mode == ViewMode::Miller =>
                 {
                     self.preview.close();
                     if self.chooser.is_some() {
@@ -1329,7 +1363,7 @@ impl UiApp {
                         self.open_selected();
                     }
                 }
-                optics_ui::key::UP if !ctrl && !alt => {
+                optics_ui::key::UP if !shortcut && !alt => {
                     let step = if self.state.view_mode == ViewMode::Grid {
                         self.grid_columns() as i64
                     } else {
@@ -1337,7 +1371,7 @@ impl UiApp {
                     };
                     self.state.move_selection_ext(-step, extend_selection);
                 }
-                optics_ui::key::DOWN if !ctrl && !alt => {
+                optics_ui::key::DOWN if !shortcut && !alt => {
                     let step = if self.state.view_mode == ViewMode::Grid {
                         if self.state.selected().is_none() {
                             1
@@ -1349,7 +1383,7 @@ impl UiApp {
                     };
                     self.state.move_selection_ext(step, extend_selection);
                 }
-                optics_ui::key::RETURN if !ctrl && !alt => {
+                optics_ui::key::RETURN if !shortcut && !alt => {
                     if self.chooser.is_some() {
                         chooser::trigger_accept(self);
                     } else {
@@ -1357,23 +1391,23 @@ impl UiApp {
                         self.open_selected();
                     }
                 }
-                optics_ui::key::DELETE if shift && !ctrl && !alt => {
+                optics_ui::key::DELETE if shift && !shortcut && !alt => {
                     self.preview.close();
                     self.state.delete_selected_permanently();
                 }
-                optics_ui::key::DELETE if !ctrl && !alt => {
+                optics_ui::key::DELETE if !shortcut && !alt => {
                     self.preview.close();
                     self.state.trash_selected();
                 }
-                optics_ui::key::F2 if !ctrl && !alt => {
+                optics_ui::key::F2 if !shortcut && !alt => {
                     if let Some(name) = self.state.selected_entry().map(|entry| entry.name.clone())
                     {
                         self.begin_rename(name);
                     }
                 }
-                optics_ui::key::F3 if !ctrl && !alt => self.focus_filter(),
+                optics_ui::key::F3 if !shortcut && !alt => self.focus_filter(),
                 optics_ui::key::F5 if !alt => self.state.refresh(),
-                optics_ui::key::F11 if !ctrl && !alt => {
+                optics_ui::key::F11 if !shortcut && !alt => {
                     self.fullscreen = !self.fullscreen;
                     if self.fullscreen {
                         optics_window::window_fullscreen();
@@ -1381,62 +1415,64 @@ impl UiApp {
                         optics_window::window_windowed();
                     }
                 }
-                KEY_SPACE if !ctrl && !alt => self.preview.toggle(&mut self.state),
-                k if ctrl => match k as u8 as char {
-                    'r' if !shift => self.state.refresh(),
-                    'h' if !shift => self.state.toggle_hidden(),
-                    'l' if !shift => self.focus_location(),
-                    'f' if !shift => self.focus_filter(),
-                    't' if !shift && self.chooser.is_none() => self.new_tab(),
-                    'w' if !shift && self.chooser.is_none() => self.close_active_tab(),
-                    'z' if !shift => self.state.undo(),
-                    'z' if shift => self.state.redo(),
-                    'y' if !shift => self.state.redo(),
-                    'a' if !shift && self.allows_multi_selection() => self.state.select_all(),
-                    'n' if shift => {
-                        if let Some(name) = self.state.create_folder() {
-                            self.begin_rename(name);
+                KEY_SPACE if !shortcut && !alt => self.preview.toggle(&mut self.state),
+                KEY_R if shortcut && !shift => self.state.refresh(),
+                KEY_H if shortcut && !shift => self.state.toggle_hidden(),
+                KEY_L if shortcut && !shift => self.focus_location(),
+                KEY_F if shortcut && !shift => self.focus_filter(),
+                KEY_T if shortcut && !shift && self.chooser.is_none() => self.new_tab(),
+                KEY_W if shortcut && !shift && self.chooser.is_none() => self.close_active_tab(),
+                KEY_Z if shortcut && !shift => self.state.undo(),
+                KEY_Z if shortcut && shift => self.state.redo(),
+                KEY_Y if shortcut && !shift => self.state.redo(),
+                KEY_A if shortcut && !shift && self.allows_multi_selection() => {
+                    self.state.select_all()
+                }
+                KEY_N if shortcut && shift => {
+                    if let Some(name) = self.state.create_folder() {
+                        self.begin_rename(name);
+                    }
+                }
+                KEY_E if shortcut && !shift => {
+                    if let Some(name) = self.state.selected_entry().map(|entry| entry.name.clone())
+                    {
+                        self.begin_rename(name);
+                    }
+                }
+                KEY_C if shortcut && !shift => {
+                    self.state.yank_selected(arca_engine::TransferAction::Copy);
+                    if let Some(payload) = self.state.clipboard_payload() {
+                        frame.copy(&payload);
+                    }
+                }
+                KEY_X if shortcut && !shift => {
+                    self.state.yank_selected(arca_engine::TransferAction::Move);
+                    if let Some(payload) = self.state.clipboard_payload() {
+                        frame.copy(&payload);
+                    }
+                }
+                KEY_V if shortcut && !shift => {
+                    if let Some(text) = frame.take_paste() {
+                        self.state.paste_text(&text);
+                    } else {
+                        self.pending_paste = true;
+                        frame.request_paste();
+                        if self.state.clipboard.is_some() {
+                            self.state.paste();
+                            self.pending_paste = false;
                         }
                     }
-                    'e' if !shift => {
-                        if let Some(name) =
-                            self.state.selected_entry().map(|entry| entry.name.clone())
-                        {
-                            self.begin_rename(name);
-                        }
-                    }
-                    'c' if !shift => {
-                        self.state.yank_selected(arca_engine::TransferAction::Copy);
-                        if let Some(payload) = self.state.clipboard_payload() {
-                            frame.copy(&payload);
-                        }
-                    }
-                    'x' if !shift => {
-                        self.state.yank_selected(arca_engine::TransferAction::Move);
-                        if let Some(payload) = self.state.clipboard_payload() {
-                            frame.copy(&payload);
-                        }
-                    }
-                    'v' if !shift => {
-                        if let Some(text) = frame.take_paste() {
-                            self.state.paste_text(&text);
-                        } else {
-                            self.pending_paste = true;
-                            frame.request_paste();
-                            if self.state.clipboard.is_some() {
-                                self.state.paste();
-                                self.pending_paste = false;
-                            }
-                        }
-                    }
-                    // Standard quit chord: closing the window is the only
-                    // sane meaning for it in a single-window file manager.
-                    'q' if !shift => self.close_requested = true,
-                    '1'..='9' if !shift && self.chooser.is_none() => {
-                        self.switch_tab((k as u8 - b'1') as usize)
-                    }
-                    _ => {}
-                },
+                }
+                // Standard quit chord: closing the window is the only
+                // sane meaning for it in a single-window file manager.
+                KEY_Q if shortcut && !shift => self.close_requested = true,
+                k if shortcut
+                    && !shift
+                    && self.chooser.is_none()
+                    && (KEY_1..=KEY_9).contains(&k) =>
+                {
+                    self.switch_tab((k - KEY_1) as usize)
+                }
                 _ => {}
             }
         }
@@ -1473,7 +1509,7 @@ mod tests {
 
         let mut input = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
         input.set_mods(optics_ui::mods::CTRL);
-        input.push_key('h' as i32, true, false);
+        input.push_key(optics_ui::key::char('h'), true, false);
         frame(&mut app, &mut ui, &input);
 
         assert!(app.state.show_hidden);
@@ -1601,7 +1637,7 @@ mod tests {
         // Press Ctrl+E to begin rename
         let mut rename_in = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
         rename_in.set_mods(optics_ui::mods::CTRL);
-        rename_in.push_key('e' as i32, true, false);
+        rename_in.push_key(optics_ui::key::char('e'), true, false);
         frame(&mut app, &mut ui, &rename_in);
         assert!(app.renaming.is_some());
 
@@ -1620,7 +1656,7 @@ mod tests {
         // Ctrl+Z to undo trash
         let mut undo = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
         undo.set_mods(optics_ui::mods::CTRL);
-        undo.push_key('z' as i32, true, false);
+        undo.push_key(optics_ui::key::char('z'), true, false);
         frame(&mut app, &mut ui, &undo);
         assert_eq!(app.state.entries().len(), 2);
     }
@@ -1705,7 +1741,7 @@ mod tests {
 
         let mut paste_input = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
         paste_input.set_mods(optics_ui::mods::CTRL);
-        paste_input.push_key('v' as i32, true, false);
+        paste_input.push_key(optics_ui::key::char('v'), true, false);
         frame(&mut app, &mut ui, &paste_input);
         frame(&mut app, &mut ui, &settle);
 
@@ -1723,7 +1759,7 @@ mod tests {
         // Select all with Ctrl+A
         let mut ctrl_a = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
         ctrl_a.set_mods(optics_ui::mods::CTRL);
-        ctrl_a.push_key('a' as i32, true, false);
+        ctrl_a.push_key(optics_ui::key::char('a'), true, false);
         frame(&mut app, &mut ui, &ctrl_a);
 
         assert_eq!(app.state.selected_count(), 2);
@@ -1739,7 +1775,7 @@ mod tests {
         // Ctrl+Z restores all items
         let mut undo = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
         undo.set_mods(optics_ui::mods::CTRL);
-        undo.push_key('z' as i32, true, false);
+        undo.push_key(optics_ui::key::char('z'), true, false);
         frame(&mut app, &mut ui, &undo);
 
         assert_eq!(app.state.entries().len(), 2);
@@ -1752,13 +1788,13 @@ mod tests {
 
         let mut new_tab = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
         new_tab.set_mods(optics_ui::mods::CTRL);
-        new_tab.push_key('t' as i32, true, false);
+        new_tab.push_key(optics_ui::key::char('t'), true, false);
         frame(&mut app, &mut ui, &new_tab);
         assert_eq!(app.state.tabs().len(), 2);
 
         app.state.move_selection(1);
         let mut space = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
-        space.push_key(' ' as i32, true, false);
+        space.push_key(optics_ui::key::char(' '), true, false);
         frame(&mut app, &mut ui, &space);
         assert!(app.preview.target_open);
 
@@ -1783,7 +1819,12 @@ mod tests {
         }
 
         // Ctrl+L focuses the location field.
-        press(&mut app, &mut ui, 'l' as i32, optics_ui::mods::CTRL);
+        press(
+            &mut app,
+            &mut ui,
+            optics_ui::key::char('l'),
+            optics_ui::mods::CTRL,
+        );
         frame(&mut app, &mut ui, &settle);
         assert!(app.location_focused, "location must take focus");
         assert!(!app.filter_focused);
@@ -1940,15 +1981,10 @@ mod tests {
 
         // Frame 1: resolve layout so node has prev_rect
         ui.frame(&input, |f| {
-            f.size_next(200.0, 36.0);
-            f.textedit(
-                "##tf",
-                &mut tf_buf,
-                &optics_ui::TextEditOpts {
-                    placeholder: Some("placeholder"),
-                    ..Default::default()
-                },
-            );
+            f.field("tf", &mut tf_buf)
+                .size(200.0, 36.0)
+                .placeholder("placeholder")
+                .show();
         });
         if let Ok(snap) = ui.snapshot() {
             let _ = ui.activate(&snap);
@@ -1958,15 +1994,10 @@ mod tests {
         let mut hover_input = optics_ui::Input::new((400.0, 200.0), 1.0 / 60.0);
         hover_input.set_cursor(50.0, 18.0);
         ui.frame(&hover_input, |f| {
-            f.size_next(200.0, 36.0);
-            f.textedit(
-                "##tf",
-                &mut tf_buf,
-                &optics_ui::TextEditOpts {
-                    placeholder: Some("placeholder"),
-                    ..Default::default()
-                },
-            );
+            f.field("tf", &mut tf_buf)
+                .size(200.0, 36.0)
+                .placeholder("placeholder")
+                .show();
         });
 
         assert_eq!(ui.cursor_hint(), optics_ui::CursorHint::Text);
@@ -2031,7 +2062,12 @@ mod tests {
         frame(&mut app, &mut ui, &settle);
         assert_eq!(app.state.tabs().len(), 1);
 
-        press(&mut app, &mut ui, 'w' as i32, optics_ui::mods::CTRL);
+        press(
+            &mut app,
+            &mut ui,
+            optics_ui::key::char('w'),
+            optics_ui::mods::CTRL,
+        );
 
         // The engine keeps the final tab (never an invalid no-document
         // state), and the UI asks the host to close the window instead.
@@ -2052,7 +2088,12 @@ mod tests {
         frame(&mut app, &mut ui, &settle);
         assert!(!app.close_requested);
 
-        press(&mut app, &mut ui, 'q' as i32, optics_ui::mods::CTRL);
+        press(
+            &mut app,
+            &mut ui,
+            optics_ui::key::char('q'),
+            optics_ui::mods::CTRL,
+        );
         assert!(app.close_requested, "Ctrl+Q must request a window close");
     }
 
@@ -2242,11 +2283,15 @@ mod tests {
         let mut selected_row = 0;
 
         let mut tree_items = vec![
-            optics_ui::patterns::TreeItem::new("Root Folder").expanded(true),
+            optics_ui::patterns::TreeItem::new("Root Folder")
+                .id(1)
+                .expanded(true),
             optics_ui::patterns::TreeItem::new("Documents")
+                .id(2)
                 .depth(1)
                 .expanded(false),
             optics_ui::patterns::TreeItem::new("file.txt")
+                .id(3)
                 .depth(2)
                 .leaf(true),
         ];
@@ -2258,12 +2303,21 @@ mod tests {
                 .show(f, &mut cols, &cells, 2, &mut selected_row);
             assert_eq!(grid_act, optics_ui::patterns::DataGridAction::None);
 
-            // TreeView pattern
-            let tree_act =
-                optics_ui::patterns::TreeView::new("test_files_tree").show(f, &mut tree_items);
+            // TreeView pattern. Rows carry stable ids so hover, focus and the
+            // keyboard cursor survive a collapse, and the tree is named for
+            // assistive technology (Optics ADR-0035 / v0.0.96).
+            let tree_act = optics_ui::patterns::TreeView::new("test_files_tree")
+                .label("Test files")
+                .focus_selected(true)
+                .show(f, &mut tree_items);
             assert_eq!(tree_act, optics_ui::patterns::TreeAction::None);
         });
 
-        assert!(!ui.overflowed());
+        let stats = ui.stats();
+        assert!(stats.overflow.is_empty(), "unexpected overflow: {stats:?}");
+        assert_eq!(
+            stats.duplicate_count, 0,
+            "unexpected duplicate id: {stats:?}"
+        );
     }
 }

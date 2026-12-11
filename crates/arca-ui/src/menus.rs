@@ -1,15 +1,15 @@
 //! Floating menus: the right-click context menu for file rows and the
 //! toolbar settings popup. Both use the tessera popover material.
 //!
-//! Overlay ids hash per id-scope, so every `overlay_open`/`overlay`/
-//! `overlay_close` for one menu must run in the same scope — these builders
+//! Overlay ids hash per id-scope, so every `place_open`/`place`/
+//! `place_close` for one menu must run in the same scope — these builders
 //! (called from the root build scope) own all of them; the triggers deeper
 //! in the tree only record anchor state on [`UiApp`]. optics-ui itself dismisses
 //! an open overlay on Escape or an outside press (with a same-frame grace
 //! for the opening click), which these builders mirror back into app state.
 
 use arca_engine::config::ThemeMode;
-use optics_ui::patterns::{MenuItem, popup_menu};
+use optics_ui::patterns::{MenuItem, PopupMenu};
 use optics_ui::{Align, CornerRadii, Frame, LayoutOpts, PlaceMode, PlaceOpts, Rect};
 
 use crate::app::{CTX_MENU_ID, SETTINGS_MENU_ID, SIDEBAR_MENU_ID, UiApp, VOLUME_MENU_ID};
@@ -28,8 +28,6 @@ fn popover_opts(tones: &Tones, anchor: Rect) -> PlaceOpts {
             padding: optics_ui::Insets::all(6.0),
             cross: Align::Stretch,
             bg: tones.popover,
-            border: tones.popover_border,
-            border_width: 1.0,
             corner_radii: CornerRadii::uniform(10.0),
             shadow: tones.popover_shadow,
             min_width: 180.0,
@@ -178,7 +176,7 @@ pub(crate) fn build_ctx_menu(app: &mut UiApp, f: &mut Frame, _tones: &Tones) {
         actions.push(Action::Trash);
     }
 
-    let activated = popup_menu(f, CTX_MENU_ID, menu.anchor, &items);
+    let activated = PopupMenu::new(CTX_MENU_ID).show(f, menu.anchor, &items);
 
     if let Some(idx) = activated {
         match actions.get(idx) {
@@ -297,7 +295,7 @@ pub(crate) fn build_sidebar_menu(app: &mut UiApp, f: &mut Frame, _tones: &Tones)
         actions.push(Action::EmptyTrash);
     }
 
-    let activated = popup_menu(f, SIDEBAR_MENU_ID, menu.anchor, &items);
+    let activated = PopupMenu::new(SIDEBAR_MENU_ID).show(f, menu.anchor, &items);
 
     if let Some(idx) = activated {
         match actions.get(idx) {
@@ -386,7 +384,7 @@ pub(crate) fn build_volume_menu(app: &mut UiApp, f: &mut Frame, _tones: &Tones) 
         actions.push(Action::None);
     }
 
-    let activated = popup_menu(f, VOLUME_MENU_ID, menu.anchor, &items);
+    let activated = PopupMenu::new(VOLUME_MENU_ID).show(f, menu.anchor, &items);
 
     if let Some(index) = activated {
         match actions.get(index) {
@@ -448,8 +446,18 @@ pub(crate) fn build_settings_menu(app: &mut UiApp, f: &mut Frame, tones: &Tones)
             }
         }
         f.separator();
-        // Checkbox-style row: toggling keeps the popup open.
-        if f.selectable("Show thumbnails", app.state.show_thumbnails) {
+        // Toggle row using the built-in Optics v0.0.94 Check glyph; toggling
+        // keeps the popup open.
+        let item = f
+            .item("Show thumbnails")
+            .selected(app.state.show_thumbnails)
+            .height(30.0);
+        let clicked = if app.state.show_thumbnails {
+            item.icon(optics_ui::Icon::Check, 16.0).show().clicked
+        } else {
+            item.show().clicked
+        };
+        if clicked {
             app.state.toggle_thumbnails();
         }
     });

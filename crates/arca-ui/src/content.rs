@@ -4,7 +4,7 @@
 use arca_engine::entry::{FileType, SortKey};
 use arca_engine::format::{format_size, format_time};
 use arca_engine::{Entry, ViewMode};
-use optics_ui::{Align, Color, CornerRadii, Frame, LabelOpts, LayoutOpts, TextEditOpts};
+use optics_ui::{Align, Color, CornerRadii, Frame, Insets, LayoutOpts, Style};
 use std::path::PathBuf;
 
 use crate::app::{FocusTarget, UiApp, focus_any};
@@ -95,28 +95,14 @@ fn last_list_window() -> Option<(usize, usize)> {
     LIST_WINDOW.with(std::cell::Cell::get)
 }
 
-fn scroll_offset(frame: &mut Frame, id: &str) -> Option<(f32, f32)> {
-    let c = std::ffi::CString::new(id).ok()?;
-    let mut x = 0.0f32;
-    let mut y = 0.0f32;
-    let opts = optics_ui_sys::optics_ui_scroll_offset_opts {
-        id: c.as_ptr(),
-        out_x: &mut x,
-        out_y: &mut y,
-    };
-    let ok = unsafe { optics_ui_sys::optics_ui_scroll_offset(frame.as_raw(), &opts) };
-    ok.then_some((x, y))
-}
-
-fn scroll_to(frame: &mut Frame, id: &str, x: f32, y: f32) {
-    if let Ok(c) = std::ffi::CString::new(id) {
-        let opts = optics_ui_sys::optics_ui_scroll_to_opts {
-            id: c.as_ptr(),
-            x,
-            y,
-        };
-        unsafe { optics_ui_sys::optics_ui_scroll_to(frame.as_raw(), &opts) };
-    }
+/// Suppress optics-ui's automatic pressable hover/active wash and focus border
+/// so desktop file items follow native canvas conventions (no flashing gray
+/// cards, no focus border).
+fn pressable_plain_style() -> Style {
+    Style::new()
+        .with_bg_hover(Color::TRANSPARENT)
+        .with_bg_pressed(Color::TRANSPARENT)
+        .with_accent(Color::TRANSPARENT)
 }
 
 /// Offset and viewport height of the scroll node with `scroll_id`, retained
@@ -124,8 +110,8 @@ fn scroll_to(frame: &mut Frame, id: &str, x: f32, y: f32) {
 /// id scope: inside the scroll closure the id is re-hashed against the
 /// scroll's own scope and never matches, so the lookup would silently fail
 /// and freeze the virtualized window on its first-frame fallback.
-fn scroll_geometry(frame: &mut Frame, scroll_id: &str) -> Option<(f32, f32)> {
-    let offset = scroll_offset(frame, scroll_id).map(|(_, y)| y)?;
+fn scroll_geometry(frame: &Frame, scroll_id: &str) -> Option<(f32, f32)> {
+    let (_, offset) = frame.scroll_offset(scroll_id)?;
     let viewport_h = frame.node_bounds(scroll_id).map(|rect| rect.h)?;
     Some((offset, viewport_h))
 }
@@ -169,26 +155,15 @@ fn spacer_height(rows: usize, pitch: f32, gap: f32) -> f32 {
     (rows as f32 * pitch - gap).max(0.001)
 }
 
-/// Fixed-height stand-in for a run of elided rows. The "##" id renders no
-/// text; the node only carries geometry.
-fn row_spacer(frame: &mut Frame, id: &str, height: f32) {
-    frame.size_next(0.0, height);
-    frame.label(id);
-}
-
 pub(crate) fn build_content(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
     let icons = app.icons;
-    frame.flex(1.0);
     frame
         .column()
-        .with_opts(&LayoutOpts {
-            flex: 1.0,
-            gap: 8.0,
-            padding: optics_ui::Insets::all(12.0),
-            cross: Align::Stretch,
-            bg: tones.content,
-            ..Default::default()
-        })
+        .flex(1.0)
+        .gap(8.0)
+        .padding(Insets::all(12.0))
+        .cross(Align::Stretch)
+        .bg(tones.content)
         .show(|frame| {
             if let Some(error) = app.state.read_error().map(str::to_string) {
                 placeholder(
@@ -258,55 +233,36 @@ fn build_grid(app: &mut UiApp, frame: &mut Frame, tones: &Tones, visible: &[usiz
     let row_count = visible.len().div_ceil(columns);
     let fallback = (app.viewport.1 / row_pitch).ceil() as usize + OVERSCAN_ROWS + 2;
     let geometry = scroll_geometry(frame, "grid-files");
-    frame.flex(1.0);
-    frame.scroll("grid-files", |frame| {
+    frame.scroll_area("grid-files").flex(1.0).show(|frame| {
         frame
             .column()
-            .with_opts(&LayoutOpts {
-                gap: GRID_GAP,
-                padding: optics_ui::Insets::all(4.0),
-                cross: Align::Stretch,
-                ..Default::default()
-            })
+            .gap(GRID_GAP)
+            .padding(Insets::all(4.0))
+            .cross(Align::Stretch)
             .show(|frame| {
                 let (first, last) = visible_rows(geometry, row_count, row_pitch, fallback);
-                row_spacer(
-                    frame,
-                    "##grid-vtop",
-                    spacer_height(first, row_pitch, GRID_GAP),
-                );
+                frame.spacer(spacer_height(first, row_pitch, GRID_GAP));
                 for row in first..last {
                     let start = row * columns;
                     let chunk = &visible[start..(start + columns).min(visible.len())];
-                    frame.push_id(&format!("grid-row-{row}"));
-                    frame
-                        .row()
-                        .with_opts(&LayoutOpts {
-                            gap: GRID_GAP,
-                            cross: Align::Start,
-                            ..Default::default()
-                        })
-                        .show(|frame| {
-                            for (column, &entry_index) in chunk.iter().enumerate() {
-                                let visible_index = row * columns + column;
-                                build_grid_card(
-                                    app,
-                                    frame,
-                                    tones,
-                                    entry_index,
-                                    visible_index,
-                                    card_width,
-                                    card_height,
-                                );
-                            }
-                        });
+                    frame.push_id_int(row as i64);
+                    frame.row().gap(GRID_GAP).cross(Align::Start).show(|frame| {
+                        for (column, &entry_index) in chunk.iter().enumerate() {
+                            let visible_index = row * columns + column;
+                            build_grid_card(
+                                app,
+                                frame,
+                                tones,
+                                entry_index,
+                                visible_index,
+                                card_width,
+                                card_height,
+                            );
+                        }
+                    });
                     frame.pop_id();
                 }
-                row_spacer(
-                    frame,
-                    "##grid-vbot",
-                    spacer_height(row_count - last, row_pitch, GRID_GAP),
-                );
+                frame.spacer(spacer_height(row_count - last, row_pitch, GRID_GAP));
             });
     });
 }
@@ -360,7 +316,7 @@ fn build_grid_card(
     // At rest and on hover, the card canvas remains completely transparent.
     // Selection highlights only the label text pill with an accent capsule
     // and high-contrast white text, conforming snugly to the label lines.
-    // Active drag-and-drop targets receive an explicit highlight wash and border.
+    // Active drag-and-drop targets receive a highlight wash (no outline).
     let (text_color, label_bg) = if selected || drop_hovered {
         (Color::rgba(255, 255, 255, 255), frame.theme().accent())
     } else if is_hovered {
@@ -369,22 +325,20 @@ fn build_grid_card(
         (tones.file_label, Color::TRANSPARENT)
     };
 
-    let (card_bg, card_border, card_border_w) = if drop_hovered {
-        (tones.selected, frame.theme().accent(), 1.5)
+    let card_bg = if drop_hovered {
+        tones.selected
     } else {
-        (Color::TRANSPARENT, Color::TRANSPARENT, 0.0)
+        Color::TRANSPARENT
     };
 
     let text_width = card_width - (GRID_CARD_PAD * 2.0);
     let options = LayoutOpts {
         width: card_width,
         height: card_height,
-        gap: 0.0,
-        padding: optics_ui::Insets::all(GRID_CARD_PAD),
-        cross: Align::Start,
+        gap: GRID_ART_LABEL_GAP,
+        padding: Insets::all(GRID_CARD_PAD),
+        cross: Align::Center,
         bg: card_bg,
-        border: card_border,
-        border_width: card_border_w,
         corner_radii: CornerRadii::uniform(6.0),
         ..Default::default()
     };
@@ -399,23 +353,18 @@ fn build_grid_card(
         frame
             .column()
             .with_opts(&LayoutOpts {
-                cross: Align::Center,
+                gap: 0.0,
                 ..options
             })
             .show(|frame| {
                 icons.icon(frame, entry_icon(&entry), GRID_ICON_SIZE);
-                frame.size_next(0.0, 2.0);
                 frame.spacer(2.0);
-                frame.size_next(text_width, 0.0);
-                let resp = frame.textedit(
-                    "##grid-rename",
-                    &mut app.rename,
-                    &TextEditOpts {
-                        submit_on_enter: true,
-                        ..Default::default()
-                    },
-                );
-                capture_rename(app, frame, "##grid-rename");
+                let resp = frame
+                    .field("grid-rename", &mut app.rename)
+                    .width(text_width)
+                    .submit_on_enter(true)
+                    .show();
+                capture_rename(app, frame, "grid-rename", resp.focused);
                 if resp.submitted {
                     app.commit_rename(frame);
                 }
@@ -427,53 +376,30 @@ fn build_grid_card(
         return;
     }
 
-    // Suppress optics-ui's automatic pressable card hover/active wash and focus border so the
-    // grid item follows native desktop canvas conventions (no flashing gray cards, no focus border).
-    frame.push_style(
-        optics_ui::Style::new()
-            .with_bg_hover(Color::TRANSPARENT)
-            .with_bg_pressed(Color::TRANSPARENT)
-            .with_accent(Color::TRANSPARENT),
-    );
-
     let (response, ()) = frame
-        .row()
+        .column()
         .id_label(&grid_id, &entry.name)
         .with_opts(&options)
+        .style(pressable_plain_style())
         .show(|frame| {
             frame
                 .column()
-                .with_opts(&LayoutOpts {
-                    width: text_width,
-                    gap: GRID_ART_LABEL_GAP,
-                    cross: Align::Center,
-                    ..Default::default()
-                })
+                .width(text_width)
+                .height(GRID_ICON_SIZE)
+                .cross(Align::Center)
                 .show(|frame| {
-                    frame
-                        .column()
-                        .with_opts(&LayoutOpts {
-                            width: text_width,
-                            height: GRID_ICON_SIZE,
-                            cross: Align::Center,
-                            ..Default::default()
-                        })
-                        .show(|frame| {
-                            card_art(app, frame, &entry, GRID_ICON_SIZE, selected);
-                        });
-                    theme::label_centered_styled(
-                        frame,
-                        &entry.name,
-                        GRID_FONT_SIZE,
-                        text_width,
-                        GRID_MAX_LABEL_LINES,
-                        text_color,
-                        label_bg,
-                    );
+                    card_art(app, frame, &entry, GRID_ICON_SIZE, selected);
                 });
+            theme::label_centered_styled(
+                frame,
+                &entry.name,
+                GRID_FONT_SIZE,
+                text_width,
+                GRID_MAX_LABEL_LINES,
+                text_color,
+                label_bg,
+            );
         });
-
-    frame.pop_style();
     if response.hovered {
         app.next_hovered_grid_index = Some(visible_index);
     }
@@ -502,7 +428,7 @@ fn build_grid_card(
     if response.clicked {
         app.row_clicked(visible_index, &entry.name);
     } else if response.right_clicked {
-        app.row_right_clicked(visible_index, response.rect);
+        app.row_right_clicked(visible_index, app.pointer_anchor());
     }
     suppress_item_pointer_cursor(frame, response.hovered);
 }
@@ -525,35 +451,23 @@ fn build_list(app: &mut UiApp, frame: &mut Frame, tones: &Tones, visible: &[usiz
     build_list_header(app, frame, tones, header_trailing_inset(app, visible.len()));
     let fallback = (app.viewport.1 / LIST_ROW_PITCH).ceil() as usize + OVERSCAN_ROWS + 2;
     let geometry = scroll_geometry(frame, "list-files");
-    frame.flex(1.0);
-    frame.scroll("list-files", |frame| {
+    frame.scroll_area("list-files").flex(1.0).show(|frame| {
         frame
             .column()
-            .with_opts(&LayoutOpts {
-                gap: 2.0,
-                padding: optics_ui::Insets::all(2.0),
-                cross: Align::Stretch,
-                ..Default::default()
-            })
+            .gap(2.0)
+            .padding(Insets::all(2.0))
+            .cross(Align::Stretch)
             .show(|frame| {
                 let (first, last) = visible_rows(geometry, visible.len(), LIST_ROW_PITCH, fallback);
                 #[cfg(test)]
                 record_list_window((first, last));
-                row_spacer(
-                    frame,
-                    "##list-vtop",
-                    spacer_height(first, LIST_ROW_PITCH, 2.0),
-                );
+                frame.spacer(spacer_height(first, LIST_ROW_PITCH, 2.0));
                 for (visible_index, &entry_index) in
                     visible.iter().enumerate().take(last).skip(first)
                 {
                     build_list_row(app, frame, tones, entry_index, visible_index);
                 }
-                row_spacer(
-                    frame,
-                    "##list-vbot",
-                    spacer_height(visible.len() - last, LIST_ROW_PITCH, 2.0),
-                );
+                frame.spacer(spacer_height(visible.len() - last, LIST_ROW_PITCH, 2.0));
             });
     });
 }
@@ -575,32 +489,26 @@ fn header_trailing_inset(app: &UiApp, rows: usize) -> f32 {
 }
 
 fn build_list_header(app: &mut UiApp, frame: &mut Frame, tones: &Tones, trailing: f32) {
-    frame.size_next(0.0, 32.0);
     frame
         .row()
-        .with_opts(&LayoutOpts {
-            height: 32.0,
-            // No container gap: every separation is an explicit spacer so the
-            // scroll-geometry insets (2 px scroll pad, scrollbar gutter) land
-            // exactly instead of being shifted by inter-child gaps.
-            gap: 0.0,
-            padding: optics_ui::Insets::all(7.0),
-            cross: Align::Center,
-            bg: tones.card,
-            corner_radii: CornerRadii::uniform(7.0),
-            ..Default::default()
-        })
+        .height(32.0)
+        // No container gap: every separation is an explicit spacer so the
+        // scroll-geometry insets (2 px scroll pad, scrollbar gutter) land
+        // exactly instead of being shifted by inter-child gaps.
+        .gap(0.0)
+        .padding(Insets::all(7.0))
+        .cross(Align::Center)
+        .bg(tones.card)
+        .corner_radii(CornerRadii::uniform(7.0))
         .show(|frame| {
             // 24 px icon slot + 2 px the scroll column pads its content with.
-            frame.size_next(26.0, 16.0);
-            frame.label("");
+            frame.spacer(26.0);
             frame.spacer(10.0);
-            frame.flex(1.0);
-            sort_cell(app, frame, tones, SortKey::Name, "Name", 0.0);
+            sort_cell(app, frame, tones, SortKey::Name, "Name", 0.0, true);
             frame.spacer(10.0);
-            sort_cell(app, frame, tones, SortKey::Size, "Size", 86.0);
+            sort_cell(app, frame, tones, SortKey::Size, "Size", 86.0, false);
             frame.spacer(10.0);
-            sort_cell(app, frame, tones, SortKey::Mtime, "Modified", 124.0);
+            sort_cell(app, frame, tones, SortKey::Mtime, "Modified", 124.0, false);
             frame.spacer(trailing);
         });
 }
@@ -687,16 +595,12 @@ fn build_list_row(
         frame.push_id(&entry.name);
         frame.row().with_opts(&options).show(|frame| {
             row_icon(frame, &icons, &entry);
-            frame.flex(1.0);
-            let resp = frame.textedit(
-                "##list-rename",
-                &mut app.rename,
-                &TextEditOpts {
-                    submit_on_enter: true,
-                    ..Default::default()
-                },
-            );
-            capture_rename(app, frame, "##list-rename");
+            let resp = frame
+                .field("list-rename", &mut app.rename)
+                .flex(1.0)
+                .submit_on_enter(true)
+                .show();
+            capture_rename(app, frame, "list-rename", resp.focused);
             if resp.submitted {
                 app.commit_rename(frame);
             }
@@ -710,33 +614,23 @@ fn build_list_row(
         return;
     }
 
-    frame.push_style(
-        optics_ui::Style::new()
-            .with_bg_hover(Color::TRANSPARENT)
-            .with_bg_pressed(Color::TRANSPARENT)
-            .with_accent(Color::TRANSPARENT),
-    );
-
     let (response, ()) = frame
         .row()
         .id_label(&entry.name, &entry.name)
         .with_opts(&options)
+        .style(pressable_plain_style())
         .show(|frame| {
             row_icon(frame, &icons, &entry);
-            frame.flex(1.0);
             let font_size = frame.theme().font_size();
-            frame.label_with(
-                &entry.name,
-                &LabelOpts {
-                    size: font_size,
-                    overflow: optics_ui::TextOverflow::Ellipsis,
-                    ..Default::default()
-                },
-            );
+            frame
+                .text(&entry.name)
+                .flex(1.0)
+                .size(font_size)
+                .ellipsis()
+                .show();
             metadata_label(frame, tones, &size, 86.0);
             metadata_label(frame, tones, &modified, 124.0);
         });
-    frame.pop_style();
     let dnd_payload = drag_payload(app, selected, &full_path);
     frame.dnd_source(&entry.name, &dnd_payload, DND_ACTIONS);
     if is_dragged {
@@ -763,7 +657,7 @@ fn build_list_row(
     if response.clicked {
         app.row_clicked(visible_index, &entry.name);
     } else if response.right_clicked {
-        app.row_right_clicked(visible_index, response.rect);
+        app.row_right_clicked(visible_index, app.pointer_anchor());
     }
     suppress_item_pointer_cursor(frame, response.hovered);
 }
@@ -825,16 +719,12 @@ fn build_miller(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
     let seed_preview = app.miller_preview_seeded_for != preview_path;
     let visible = app.state.visible();
 
-    frame.flex(1.0);
-    frame.scroll("miller-columns", |frame| {
+    frame.scroll_area("miller-columns").flex(1.0).show(|frame| {
         frame
             .row()
-            .with_opts(&LayoutOpts {
-                gap: MILLER_GAP,
-                padding: optics_ui::Insets::all(2.0),
-                cross: Align::Stretch,
-                ..Default::default()
-            })
+            .gap(MILLER_GAP)
+            .padding(Insets::all(2.0))
+            .cross(Align::Stretch)
             .show(|frame| {
                 for &slot in slots {
                     let current = slot == MillerSlot::Active;
@@ -844,20 +734,16 @@ fn build_miller(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
                         MillerSlot::Preview => app.state.selected_entry().is_none(),
                     };
                     frame.push_id(&format!("miller-column-{slot:?}"));
-                    frame.size_next(column_width, column_height);
                     frame
                         .column()
-                        .with_opts(&LayoutOpts {
-                            width: column_width,
-                            height: column_height,
-                            min_height: 280.0,
-                            gap: 3.0,
-                            padding: optics_ui::Insets::all(7.0),
-                            cross: Align::Stretch,
-                            bg: if current { tones.card } else { tones.content },
-                            corner_radii: CornerRadii::uniform(9.0),
-                            ..Default::default()
-                        })
+                        .width(column_width)
+                        .height(column_height)
+                        .min_height(280.0)
+                        .gap(3.0)
+                        .padding(Insets::all(7.0))
+                        .cross(Align::Stretch)
+                        .bg(if current { tones.card } else { tones.content })
+                        .corner_radii(CornerRadii::uniform(9.0))
                         .show(|frame| {
                             if blank {
                                 return;
@@ -919,7 +805,7 @@ fn build_miller(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
 fn seed_to_selection(frame: &mut Frame, scroll_id: &str, selected: Option<usize>) {
     if let Some(selected) = selected {
         let offset = (selected as f32 * MILLER_ROW_PITCH - 260.0).max(0.0);
-        scroll_to(frame, scroll_id, 0.0, offset);
+        frame.scroll_to(scroll_id, 0.0, offset);
     }
 }
 
@@ -964,22 +850,18 @@ fn miller_preview_column(
                 column_height,
             );
             if seed {
-                scroll_to(frame, scroll_id, 0.0, 0.0);
+                frame.scroll_to(scroll_id, 0.0, 0.0);
             }
         }
     }
 }
 
 fn miller_note(frame: &mut Frame, tones: &Tones, text: &str) {
-    frame.size_next(0.0, 28.0);
     frame
         .row()
-        .with_opts(&LayoutOpts {
-            height: 28.0,
-            padding: optics_ui::Insets::all(8.0),
-            cross: Align::Center,
-            ..Default::default()
-        })
+        .height(28.0)
+        .padding(Insets::all(8.0))
+        .cross(Align::Center)
         .show(|frame| theme::label_colored_sized(frame, text, 12.0, tones.muted));
 }
 
@@ -988,24 +870,14 @@ fn miller_note(frame: &mut Frame, tones: &Tones, text: &str) {
 fn miller_file_details(app: &mut UiApp, frame: &mut Frame, tones: &Tones, entry: &Entry) {
     frame
         .column()
-        .with_opts(&LayoutOpts {
-            gap: 10.0,
-            padding: optics_ui::Insets::all(12.0),
-            cross: Align::Center,
-            ..Default::default()
-        })
+        .gap(10.0)
+        .padding(Insets::all(12.0))
+        .cross(Align::Center)
         .show(|frame| {
-            frame.size_next(0.0, 16.0);
             frame.spacer(16.0);
             card_art(app, frame, entry, 128.0, false);
             let font_size = frame.theme().font_size();
-            frame.label_with(
-                &entry.name,
-                &LabelOpts {
-                    size: font_size,
-                    ..Default::default()
-                },
-            );
+            frame.text(&entry.name).size(font_size).show();
             let kind = if entry.mime_type.is_empty() {
                 "File"
             } else {
@@ -1035,53 +907,37 @@ fn miller_list(
     selected: Option<usize>,
     column_height: f32,
 ) {
-    frame.flex(1.0);
     let fallback = (column_height / MILLER_ROW_PITCH).ceil() as usize + OVERSCAN_ROWS + 2;
     let geometry = scroll_geometry(frame, scroll_id);
-    frame.scroll(scroll_id, |frame| {
-        frame
-            .column()
-            .with_opts(&LayoutOpts {
-                gap: 2.0,
-                cross: Align::Stretch,
-                ..Default::default()
-            })
-            .show(|frame| {
-                let entry_count = visible.map_or(entries.len(), <[usize]>::len);
-                let (first, last) = visible_rows(geometry, entry_count, MILLER_ROW_PITCH, fallback);
-                row_spacer(
-                    frame,
-                    "##miller-vtop",
-                    spacer_height(first, MILLER_ROW_PITCH, 2.0),
-                );
-                for row in first..last {
-                    let (entry_index, visible_index) = match visible {
-                        Some(visible) => (visible[row], Some(row)),
-                        None => (row, None),
+    frame.scroll_area(scroll_id).flex(1.0).show(|frame| {
+        frame.column().gap(2.0).cross(Align::Stretch).show(|frame| {
+            let entry_count = visible.map_or(entries.len(), <[usize]>::len);
+            let (first, last) = visible_rows(geometry, entry_count, MILLER_ROW_PITCH, fallback);
+            frame.spacer(spacer_height(first, MILLER_ROW_PITCH, 2.0));
+            for row in first..last {
+                let (entry_index, visible_index) = match visible {
+                    Some(visible) => (visible[row], Some(row)),
+                    None => (row, None),
+                };
+                if let Some(entry) = entries.get(entry_index) {
+                    let row_selected = match visible_index {
+                        Some(v_idx) => app.state.is_selected(v_idx),
+                        None => selected == Some(entry_index),
                     };
-                    if let Some(entry) = entries.get(entry_index) {
-                        let row_selected = match visible_index {
-                            Some(v_idx) => app.state.is_selected(v_idx),
-                            None => selected == Some(entry_index),
-                        };
-                        miller_row(
-                            app,
-                            frame,
-                            tones,
-                            directory,
-                            entry,
-                            visible.is_some(),
-                            visible_index,
-                            row_selected,
-                        );
-                    }
+                    miller_row(
+                        app,
+                        frame,
+                        tones,
+                        directory,
+                        entry,
+                        visible.is_some(),
+                        visible_index,
+                        row_selected,
+                    );
                 }
-                row_spacer(
-                    frame,
-                    "##miller-vbot",
-                    spacer_height(entry_count - last, MILLER_ROW_PITCH, 2.0),
-                );
-            });
+            }
+            frame.spacer(spacer_height(entry_count - last, MILLER_ROW_PITCH, 2.0));
+        });
     });
 }
 
@@ -1100,48 +956,35 @@ fn miller_row(
     selected: bool,
 ) {
     let icons = app.icons;
-    let options = LayoutOpts {
-        height: 36.0,
-        gap: 7.0,
-        padding: optics_ui::Insets::all(6.0),
-        cross: Align::Center,
-        bg: if selected {
-            tones.selected
-        } else {
-            Color::TRANSPARENT
-        },
-        corner_radii: CornerRadii::uniform(6.0),
-        ..Default::default()
-    };
     frame.push_id(&entry.name);
     let miller_id = format!("miller-{}-{}", directory, entry.name);
-    frame.push_style(
-        optics_ui::Style::new()
-            .with_bg_hover(Color::TRANSPARENT)
-            .with_bg_pressed(Color::TRANSPARENT)
-            .with_accent(Color::TRANSPARENT),
-    );
     let (response, ()) = frame
         .row()
         .id_label(&miller_id, &entry.name)
-        .with_opts(&options)
+        .height(36.0)
+        .gap(7.0)
+        .padding(Insets::all(6.0))
+        .cross(Align::Center)
+        .bg(if selected {
+            tones.selected
+        } else {
+            Color::TRANSPARENT
+        })
+        .corner_radii(CornerRadii::uniform(6.0))
+        .style(pressable_plain_style())
         .show(|frame| {
             icons.icon(frame, entry_icon(entry), 17.0);
-            frame.flex(1.0);
             let font_size = frame.theme().font_size();
-            frame.label_with(
-                &entry.name,
-                &LabelOpts {
-                    size: font_size,
-                    overflow: optics_ui::TextOverflow::Ellipsis,
-                    ..Default::default()
-                },
-            );
+            frame
+                .text(&entry.name)
+                .flex(1.0)
+                .size(font_size)
+                .ellipsis()
+                .show();
             if entry.navigable {
                 icons.icon(frame, ids::ChevronRight, 13.0);
             }
         });
-    frame.pop_style();
     frame.pop_id();
     if response.clicked {
         app.miller_clicked(directory, &entry.name, visible_index);
@@ -1149,7 +992,7 @@ fn miller_row(
         && current
         && let Some(index) = visible_index
     {
-        app.row_right_clicked(index, response.rect);
+        app.row_right_clicked(index, app.pointer_anchor());
     }
     suppress_item_pointer_cursor(frame, response.hovered);
 }
@@ -1160,20 +1003,16 @@ fn miller_header(frame: &mut Frame, icons: &IconSet, tones: &Tones, path: &str, 
         .map(|name| name.to_string_lossy().into_owned())
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "Computer".into());
-    frame.size_next(0.0, 34.0);
     frame
         .row()
-        .with_opts(&LayoutOpts {
-            height: 34.0,
-            gap: 7.0,
-            // 8 + 15 + 7 lands the title at the same inset as the rows'
-            // labels (pad 6 + icon 17 + gap 7).
-            padding: optics_ui::Insets::all(8.0),
-            cross: Align::Center,
-            bg: if current { tones.selected } else { tones.card },
-            corner_radii: CornerRadii::uniform(6.0),
-            ..Default::default()
-        })
+        .height(34.0)
+        .gap(7.0)
+        // 8 + 15 + 7 lands the title at the same inset as the rows'
+        // labels (pad 6 + icon 17 + gap 7).
+        .padding(Insets::all(8.0))
+        .cross(Align::Center)
+        .bg(if current { tones.selected } else { tones.card })
+        .corner_radii(CornerRadii::uniform(6.0))
         .show(|frame| {
             icons.icon(frame, ids::Folder, 15.0);
             // Compact labels: the padded label/heading carry theme padding
@@ -1185,15 +1024,7 @@ fn miller_header(frame: &mut Frame, icons: &IconSet, tones: &Tones, path: &str, 
             } else {
                 frame.theme().font_size()
             };
-            frame.flex(1.0);
-            frame.label_with(
-                &name,
-                &LabelOpts {
-                    size,
-                    overflow: optics_ui::TextOverflow::Ellipsis,
-                    ..Default::default()
-                },
-            );
+            frame.text(&name).flex(1.0).size(size).ellipsis().show();
         });
 }
 
@@ -1216,26 +1047,20 @@ fn card_art(app: &mut UiApp, frame: &mut Frame, entry: &Entry, size: f32, select
             .join(&entry.name)
             .to_string_lossy()
             .into_owned();
-        if let Some(image) = app.thumbs.image_for(&path) {
+        if let Some(art) = app.thumbs.image_for(&path) {
+            let (dw, dh) = if art.width >= art.height {
+                (size, size * art.height as f32 / art.width.max(1) as f32)
+            } else {
+                (size * art.width as f32 / art.height.max(1) as f32, size)
+            };
             // SAFETY: the frame is live; the store owns the image and it
-            // outlives the frame. Dimensions of an uploaded image are valid.
-            let (w, h) = unsafe {
-                (
-                    optics_gfx_sys::optics_gfx_image_width(image),
-                    optics_gfx_sys::optics_gfx_image_height(image),
-                )
-            };
-            let (dw, dh) = if w >= h {
-                (size, size * h as f32 / w.max(1) as f32)
-            } else {
-                (size * w as f32 / h.max(1) as f32, size)
-            };
-            frame.size_next(dw, dh);
-            // SAFETY: as above.
+            // outlives the frame.
             if selected {
-                unsafe { frame.image_tinted(image, dw, dh, Color::rgba(180, 180, 180, 255)) };
+                unsafe {
+                    frame.image_tinted(art.raw.cast(), dw, dh, Color::rgba(180, 180, 180, 255))
+                };
             } else {
-                unsafe { frame.image(image, dw, dh) };
+                unsafe { frame.image(art.raw.cast(), dw, dh) };
             }
             if selected {
                 frame.set_opacity(prev_opacity);
@@ -1250,8 +1075,13 @@ fn card_art(app: &mut UiApp, frame: &mut Frame, entry: &Entry, size: f32, select
 }
 
 fn metadata_label(frame: &mut Frame, tones: &Tones, text: &str, width: f32) {
-    frame.size_next(width, 16.0);
-    theme::label_colored_sized(frame, text, 12.0, tones.muted);
+    frame
+        .text(text)
+        .width(width)
+        .height(16.0)
+        .size(12.0)
+        .color(tones.muted)
+        .show();
 }
 
 /// Clickable column-sort cell: compact label plus a chevron glyph for the
@@ -1266,54 +1096,48 @@ fn sort_cell(
     key: SortKey,
     label: &str,
     width: f32,
+    grow: bool,
 ) {
     let icons = app.icons;
     let active = app.state.sort_key == key;
     let ascending = app.state.sort_ascending;
-    let options = LayoutOpts {
-        width,
-        height: 22.0,
-        gap: 4.0,
-        cross: Align::Center,
-        corner_radii: CornerRadii::uniform(6.0),
-        ..Default::default()
-    };
     let sort_id = format!("sort-{label}");
-    frame.push_style(
-        optics_ui::Style::new()
-            .with_bg_hover(Color::TRANSPARENT)
-            .with_bg_pressed(Color::TRANSPARENT)
-            .with_accent(Color::TRANSPARENT),
-    );
-    let (response, ()) = frame
+    let mut row = frame
         .row()
         .id_label(&sort_id, label)
-        .with_opts(&options)
-        .show(|frame| {
-            let fg = if active {
-                frame.theme().fg()
+        .width(width)
+        .height(22.0)
+        .gap(4.0)
+        .cross(Align::Center)
+        .corner_radii(CornerRadii::uniform(6.0))
+        .style(pressable_plain_style());
+    if grow {
+        row = row.flex(1.0);
+    }
+    let (response, ()) = row.show(|frame| {
+        let fg = if active {
+            frame.theme().fg()
+        } else {
+            tones.muted
+        };
+        theme::label_colored_sized(frame, label, 12.0, fg);
+        if active {
+            let icon = if ascending {
+                ids::ChevronUp
             } else {
-                tones.muted
+                ids::ChevronDown
             };
-            theme::label_colored_sized(frame, label, 12.0, fg);
-            if active {
-                let icon = if ascending {
-                    ids::ChevronUp
-                } else {
-                    ids::ChevronDown
-                };
-                icons.icon(frame, icon, 12.0);
-            }
-        });
-    frame.pop_style();
+            icons.icon(frame, icon, 12.0);
+        }
+    });
     suppress_item_pointer_cursor(frame, response.hovered);
     if response.clicked {
         app.state.toggle_sort(key);
     }
 }
 
-fn capture_rename(app: &mut UiApp, frame: &mut Frame, label: &str) {
-    app.rename_focused_now = frame.response().focused;
+fn capture_rename(app: &mut UiApp, frame: &mut Frame, label: &str, focused: bool) {
+    app.rename_focused_now = focused;
     if app.pending_focus == Some(FocusTarget::Rename)
         && let Some(name) = &app.renaming
     {
@@ -1337,28 +1161,22 @@ fn placeholder(
     headline: &str,
     detail: &str,
 ) {
-    frame.flex(1.0);
     frame
         .column()
-        .with_opts(&LayoutOpts {
-            flex: 1.0,
-            gap: 14.0,
-            padding: optics_ui::Insets::all(40.0),
-            cross: Align::Center,
-            ..Default::default()
-        })
+        .flex(1.0)
+        .gap(14.0)
+        .padding(Insets::all(40.0))
+        .align(Align::Center)
+        .cross(Align::Center)
         .show(|frame| {
-            frame.size_next(64.0, 64.0);
             frame
                 .column()
-                .with_opts(&LayoutOpts {
-                    width: 64.0,
-                    height: 64.0,
-                    cross: Align::Center,
-                    bg: tones.card,
-                    corner_radii: CornerRadii::uniform(16.0),
-                    ..Default::default()
-                })
+                .width(64.0)
+                .height(64.0)
+                .align(Align::Center)
+                .cross(Align::Center)
+                .bg(tones.card)
+                .corner_radii(CornerRadii::uniform(16.0))
                 .show(|frame| icons.icon(frame, icon, 34.0));
             frame.heading(headline, 3);
             theme::label_colored(frame, detail, tones.muted);
@@ -1650,9 +1468,10 @@ mod tests {
         app.state.navigate(empty_dir.to_str().unwrap());
         let input_std = optics_ui::Input::new((800.0, 600.0), 1.0 / 60.0);
         frame(&mut app, &mut ui, &input_std);
+        let stats = ui.stats();
         assert!(
-            !ui.overflowed(),
-            "empty directory in grid view should render clean placeholder without arena overflow"
+            stats.overflow.is_empty() && stats.duplicate_count == 0,
+            "empty directory in grid view should render clean placeholder: {stats:?}"
         );
 
         // 2. Edge Case: Single Item Directory (items < columns)
@@ -1661,9 +1480,10 @@ mod tests {
         std::fs::write(single_dir.join("sole_file.txt"), b"only one").unwrap();
         app.state.navigate(single_dir.to_str().unwrap());
         frame(&mut app, &mut ui, &input_std);
+        let stats = ui.stats();
         assert!(
-            !ui.overflowed(),
-            "single item directory in grid view should render properly"
+            stats.overflow.is_empty() && stats.duplicate_count == 0,
+            "single item directory in grid view should render properly: {stats:?}"
         );
 
         // 3. Edge Case: Extreme Viewport Resizing (Very Narrow vs Very Wide)
@@ -1726,9 +1546,10 @@ mod tests {
         assert_eq!(app.renaming.as_deref(), Some("track_00.flac"));
         // Render frame with rename textfield active
         frame(&mut app, &mut ui, &input_nav);
+        let stats = ui.stats();
         assert!(
-            !ui.overflowed(),
-            "rename textfield renders cleanly inside card"
+            stats.overflow.is_empty() && stats.duplicate_count == 0,
+            "rename textfield renders cleanly inside card: {stats:?}"
         );
 
         // Cancel rename with Escape
@@ -1785,7 +1606,11 @@ mod tests {
         // Frame 1: Resting state — build initial geometry and settle
         frame(&mut app, &mut ui, &input);
         frame(&mut app, &mut ui, &input);
-        assert!(!ui.overflowed(), "grid cards render cleanly at rest");
+        let stats = ui.stats();
+        assert!(
+            stats.overflow.is_empty() && stats.duplicate_count == 0,
+            "grid cards render cleanly at rest: {stats:?}"
+        );
 
         // Frame 2: Select the first item ("vault")
         app.state.select_visible(0);
@@ -1793,9 +1618,10 @@ mod tests {
         assert!(!app.state.is_selected(1));
 
         frame(&mut app, &mut ui, &input);
+        let stats = ui.stats();
         assert!(
-            !ui.overflowed(),
-            "selected grid card with label pill renders without arena overflow"
+            stats.overflow.is_empty() && stats.duplicate_count == 0,
+            "selected grid card with label pill renders cleanly: {stats:?}"
         );
 
         // Frame 3: Hover over the first card's drop/hit target
@@ -1829,9 +1655,10 @@ mod tests {
                 .collect::<Vec<_>>(),
             target.rect
         );
+        let stats = ui.stats();
         assert!(
-            !ui.overflowed(),
-            "hovered grid card renders cleanly without arena overflow"
+            stats.overflow.is_empty() && stats.duplicate_count == 0,
+            "hovered grid card renders cleanly: {stats:?}"
         );
 
         // Frame 4: Run next frame with the hovered index applied

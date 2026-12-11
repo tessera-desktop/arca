@@ -60,7 +60,6 @@ in Arca.
 | Shortcut | Context | Action |
 |----------|---------|--------|
 | `Ctrl+Shift+N` | Listing | Create a new folder with inline rename. |
-| `Ctrl+N` | Listing | Create a new folder with inline rename (alias). |
 | `Ctrl+E` / `F2` | Listing | Inline rename currently selected item. |
 | `Delete` | Listing | Move selected items to Trash. |
 | `Shift+Delete` | Listing | Delete selected items permanently, bypassing Trash. |
@@ -88,6 +87,16 @@ in Arca.
 
 In a Trash listing the last group becomes **Restore** and **Delete permanently**;
 "Move to Trash" is never offered there.
+
+---
+
+## Development Builds
+
+| Shortcut | Context | Action |
+|----------|---------|--------|
+| `Ctrl+Shift+I` / `Cmd+Option+I` (macOS) | Global | Toggle the Optics DevTools drawer. Provided by the Optics application shell and present only when Arca runs against an Optics build compiled with DevTools; arm it with `OPTICS_DEVTOOLS=1`. Arca binds no debug key of its own, so `F12` remains free for other tools. |
+
+See [How to Inspect the UI with DevTools](../how-to/inspect-the-ui.md).
 
 ---
 

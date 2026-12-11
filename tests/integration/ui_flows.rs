@@ -18,9 +18,10 @@ fn every_view_builds_and_settles() {
     for mode in [ViewMode::Grid, ViewMode::List, ViewMode::Miller] {
         harness.set_view(mode);
         harness.settle_for(3);
+        let stats = harness.ui.stats();
         assert!(
-            !harness.ui.overflowed(),
-            "{mode:?} must build within the frame arena"
+            stats.overflow.is_empty() && stats.duplicate_count == 0,
+            "{mode:?} must build cleanly: {stats:?}"
         );
         assert_eq!(harness.app.state.entries().len(), 2);
     }
@@ -32,7 +33,7 @@ fn hidden_toggle_filter_and_sort_are_driven_by_the_public_surface() {
     harness.settle_for(2);
     assert_eq!(harness.app.state.entries().len(), 2);
 
-    harness.press('h' as i32, optics_ui::mods::CTRL);
+    harness.press(optics_ui::key::char('h'), optics_ui::mods::CTRL);
     harness.settle();
     assert!(harness.app.state.show_hidden);
     assert_eq!(harness.app.state.entries().len(), 3);
@@ -50,7 +51,11 @@ fn hidden_toggle_filter_and_sort_are_driven_by_the_public_surface() {
     harness.app.state.set_filter(String::new());
     harness.app.state.toggle_sort(SortKey::Size);
     harness.settle();
-    assert!(!harness.ui.overflowed());
+    let stats = harness.ui.stats();
+    assert!(
+        stats.overflow.is_empty() && stats.duplicate_count == 0,
+        "unexpected diagnostics: {stats:?}"
+    );
 }
 
 #[test]
@@ -74,7 +79,11 @@ fn enter_and_backspace_traverse_directories() {
 
     harness.press(optics_ui::key::BACKSPACE, 0);
     assert_eq!(harness.app.state.cwd(), harness.dir.str());
-    assert!(!harness.ui.overflowed());
+    let stats = harness.ui.stats();
+    assert!(
+        stats.overflow.is_empty() && stats.duplicate_count == 0,
+        "unexpected diagnostics: {stats:?}"
+    );
 }
 
 #[test]
@@ -89,7 +98,11 @@ fn double_click_opens_a_directory() {
         "double-clicking the first row (a directory) navigates into it"
     );
     harness.settle_for(2);
-    assert!(!harness.ui.overflowed());
+    let stats = harness.ui.stats();
+    assert!(
+        stats.overflow.is_empty() && stats.duplicate_count == 0,
+        "unexpected diagnostics: {stats:?}"
+    );
 }
 
 #[test]
@@ -110,7 +123,11 @@ fn asynchronous_navigation_never_blocks_the_frame_and_publishes() {
     harness.press(optics_ui::key::BACKSPACE, 0);
     harness.settle_navigation();
     assert_eq!(harness.app.state.cwd(), harness.dir.str());
-    assert!(!harness.ui.overflowed());
+    let stats = harness.ui.stats();
+    assert!(
+        stats.overflow.is_empty() && stats.duplicate_count == 0,
+        "unexpected diagnostics: {stats:?}"
+    );
 }
 
 #[test]
@@ -140,7 +157,11 @@ fn right_click_selects_and_opens_a_stable_menu() {
     }
     harness.right_click(FIRST_LIST_ROW.0, y);
     harness.settle_for(5);
-    assert!(!harness.ui.overflowed());
+    let stats = harness.ui.stats();
+    assert!(
+        stats.overflow.is_empty() && stats.duplicate_count == 0,
+        "unexpected diagnostics: {stats:?}"
+    );
 }
 
 #[test]
@@ -157,8 +178,9 @@ fn settings_popup_toggles_without_desynchronising_frames() {
         );
         harness.settle();
     }
+    let stats = harness.ui.stats();
     assert!(
-        !harness.ui.overflowed(),
-        "repeated open/close cycles must not leak transient nodes"
+        stats.overflow.is_empty() && stats.duplicate_count == 0,
+        "repeated open/close cycles must not leak transient nodes: {stats:?}"
     );
 }

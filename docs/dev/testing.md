@@ -124,7 +124,7 @@ python3 scripts/check-docs.py tests   # test locality
 Arca's link mode is a build input (ADR-0014, ADR-0016): the workspace manifest
 enables Optics's `static` feature by default so canonical and release builds
 embed `liboptics_*.a`, while `OPTICS_DYNAMIC=1` (configured in
-`arca-dev/.cargo/config.toml`) overrides to `liboptics_*.so` for fast local
+`arca-local/.cargo/config.toml`) overrides to `liboptics_*.so` for fast local
 iteration. The script reports and asserts the outcome:
 
 ```bash
@@ -185,6 +185,7 @@ reads; a fully stripped artifact fails `--expect static` unless
 | `builds_frames_headless` fails | Optics shared libraries not loadable | Run via the workspace harness (rpath relay) or `OPTICS_DYNAMIC=0` |
 | `..._keeps_blocking_reads_off_the_ui_thread` fails | A UI-path change calls `entry::read_dir` synchronously | The span named in the failing frame; `docs/dev/interaction-latency.md` |
 | `a_stalled_ui_thread_is_alerted...` fails | Watchdog not sampling, or span not published on the heartbeat | `crates/arca-engine/src/telemetry/watchdog.rs` |
+| `damage`/`quiescence` suite fails, or a widget renders wrong | A frame that keeps dirtying itself, wrong geometry, or an unexpected paint rect | Run with `OPTICS_DEVTOOLS=1` and read the Rendering (damage/overlays) and Elements (box model) panels: [Inspect the UI with DevTools](../how-to/inspect-the-ui.md) |
 
 ---
 

@@ -45,12 +45,12 @@ To compile and install Arca globally:
 
 Arca links the Optics modules statically for release builds, while the link mode
 itself remains a build input. A default Meson build tree (which builds both
-archives and shared objects) is the right input. Optics `v0.0.86` needs a C23
-compiler with `#embed` support (GCC >= 15, Clang >= 19). Build and install the
-headers plus archives first:
+archives and shared objects) is the right input. The pinned Optics release
+needs a C23 compiler with `#embed` support (GCC >= 15, Clang >= 19). Build and
+install the headers plus archives first:
 
 ```bash
-git clone https://github.com/aegis-shell/optics.git
+git clone https://github.com/ming2k/optics.git
 cd optics
 meson setup build --prefix=/usr --default-library=both
 meson compile -C build
@@ -74,7 +74,7 @@ be installed on the target host.
 Clone the Arca repository and compile the release binary:
 
 ```bash
-git clone https://github.com/aegis-shell/arca.git
+git clone https://github.com/atrium-desktop/arca.git
 cd arca
 cargo build --release
 scripts/check-optics-link.sh --expect static target/release/arca

@@ -10,8 +10,19 @@ use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use arca_engine::thumbs::{Thumb, ThumbService};
+use optics_ui::gfx::sys as gfx_sys;
 
 use crate::device;
+
+/// An uploaded GPU thumbnail texture together with its pixel dimensions,
+/// cached at upload time so frame rendering never needs per-frame FFI queries
+/// for width and height.
+#[derive(Clone, Copy)]
+pub(crate) struct UploadedThumb {
+    pub(crate) raw: *mut gfx_sys::optics_gfx_image,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
 
 /// Mirrors the service-side cache cap: beyond this, oldest uploads are
 /// released. `get`-based re-upload below covers any eviction-order skew
@@ -34,7 +45,7 @@ pub(crate) fn is_thumbable(name: &str) -> bool {
 
 pub(crate) struct ThumbStore {
     service: ThumbService,
-    images: HashMap<String, *mut optics_gfx_sys::optics_gfx_image>,
+    images: HashMap<String, UploadedThumb>,
     order: VecDeque<String>,
     cwd: String,
     /// Mirrors `AppState::show_thumbnails`; when off, no decodes are
@@ -97,11 +108,14 @@ impl ThumbStore {
     /// frame is requested. Called once per frame, before the build. Without a
     /// device (headless) nothing was ever requested, so this is a no-op.
     pub fn drain_uploads(&mut self) {
-        if device::device().is_none() {
+        let Some(dev) = device::borrowed() else {
             return;
-        }
+        };
         self.budget_start = Instant::now();
         self.backlog.extend(self.service.drain());
+        // Record every thumbnail uploaded in this frame's budget into a single
+        // batched command buffer / queue submit.
+        let _batch = dev.uploads_begin().ok();
         while !self.budget_spent() {
             let Some((path, thumb)) = self.backlog.pop_back() else {
                 break;
@@ -110,6 +124,7 @@ impl ThumbStore {
                 self.insert(path, image);
             }
         }
+        drop(_batch);
         if !self.backlog.is_empty() {
             arca_engine::telemetry::counter("ui.thumb_upload_deferred", self.backlog.len() as u64);
             optics_window::request_animation_frame();
@@ -123,7 +138,7 @@ impl ThumbStore {
     /// The uploaded image for `path`, requesting a decode on miss. Returns
     /// None headless, while decoding, for files without artwork, or when
     /// thumbnails are disabled.
-    pub fn image_for(&mut self, path: &str) -> Option<*mut optics_gfx_sys::optics_gfx_image> {
+    pub fn image_for(&mut self, path: &str) -> Option<UploadedThumb> {
         if !self.enabled {
             return None;
         }
@@ -150,8 +165,10 @@ impl ThumbStore {
         None
     }
 
-    fn insert(&mut self, path: String, image: *mut optics_gfx_sys::optics_gfx_image) {
-        if self.images.insert(path.clone(), image).is_some() {
+    fn insert(&mut self, path: String, image: UploadedThumb) {
+        if let Some(replaced) = self.images.insert(path.clone(), image) {
+            // SAFETY: the device is alive during the run.
+            unsafe { gfx_sys::optics_gfx_image_release(replaced.raw) };
             self.order.retain(|p| p != &path);
         }
         self.order.push_back(path);
@@ -160,7 +177,7 @@ impl ThumbStore {
                 && let Some(image) = self.images.remove(&oldest)
             {
                 // SAFETY: the device is alive during the run.
-                unsafe { optics_gfx_sys::optics_gfx_image_release(image) };
+                unsafe { gfx_sys::optics_gfx_image_release(image.raw) };
             }
         }
     }
@@ -170,7 +187,7 @@ impl ThumbStore {
     pub fn release_all(&mut self) {
         for (_, image) in self.images.drain() {
             // SAFETY: called while device is alive.
-            unsafe { optics_gfx_sys::optics_gfx_image_release(image) };
+            unsafe { gfx_sys::optics_gfx_image_release(image.raw) };
         }
         self.order.clear();
     }
@@ -185,25 +202,31 @@ impl Drop for ThumbStore {
 }
 
 /// Upload one decode using the optics-gfx premultiplied region upload.
-fn upload(thumb: &Thumb) -> Option<*mut optics_gfx_sys::optics_gfx_image> {
+///
+/// The image is created `APPEND_ONLY` and written exactly once, which is the
+/// contract Optics ADR-0193 defines for monotonic uploads: previously unused,
+/// disjoint texels only. Snapshots therefore share the live backing image with
+/// no whole-image copy-on-write, and the cache never rewrites a pinned texture
+/// (an evicted thumbnail is released and re-decoded, never updated in place).
+fn upload(thumb: &Thumb) -> Option<UploadedThumb> {
     let device = device::device()?;
     let _span = arca_engine::telemetry::span("ui.thumb_upload");
-    let desc = optics_gfx_sys::optics_gfx_image_desc {
-        type_: optics_gfx_sys::optics_gfx_struct_type::OPTICS_GFX_TYPE_IMAGE_DESC,
+    let desc = gfx_sys::optics_gfx_image_desc {
+        type_: gfx_sys::optics_gfx_struct_type::OPTICS_GFX_TYPE_IMAGE_DESC,
         next: std::ptr::null(),
         width: thumb.width,
         height: thumb.height,
-        format: optics_gfx_sys::optics_gfx_format::OPTICS_GFX_FORMAT_RGBA8_UNORM,
+        format: gfx_sys::optics_gfx_format::OPTICS_GFX_FORMAT_RGBA8_UNORM,
         initial_data: std::ptr::null(),
-        usage: optics_gfx_sys::optics_gfx_image_usage::OPTICS_GFX_IMAGE_USAGE_SAMPLED,
+        usage: gfx_sys::optics_gfx_image_usage::OPTICS_GFX_IMAGE_USAGE_APPEND_ONLY,
     };
     let mut out = std::ptr::null_mut();
     // SAFETY: device is the live optics-window device.
-    let rc = unsafe { optics_gfx_sys::optics_gfx_image_create(device, &desc, &mut out) };
-    if rc != optics_gfx_sys::optics_gfx_result::OPTICS_GFX_OK || out.is_null() {
+    let rc = unsafe { gfx_sys::optics_gfx_image_create(device, &desc, &mut out) };
+    if rc != gfx_sys::optics_gfx_result::OPTICS_GFX_OK || out.is_null() {
         return None;
     }
-    let update = optics_gfx_sys::optics_gfx_image_update_region_opts {
+    let update = gfx_sys::optics_gfx_image_update_region_opts {
         x: 0,
         y: 0,
         width: thumb.width,
@@ -214,13 +237,17 @@ fn upload(thumb: &Thumb) -> Option<*mut optics_gfx_sys::optics_gfx_image> {
         premultiply: true,
     };
     // SAFETY: out is valid and newly allocated; thumb.rgba holds straight RGBA8 pixels.
-    let rc = unsafe { optics_gfx_sys::optics_gfx_image_update_region(out, &update) };
-    if rc != optics_gfx_sys::optics_gfx_result::OPTICS_GFX_OK {
+    let rc = unsafe { gfx_sys::optics_gfx_image_update_region(out, &update) };
+    if rc != gfx_sys::optics_gfx_result::OPTICS_GFX_OK {
         // SAFETY: device is alive during the run.
-        unsafe { optics_gfx_sys::optics_gfx_image_release(out) };
+        unsafe { gfx_sys::optics_gfx_image_release(out) };
         return None;
     }
-    Some(out)
+    Some(UploadedThumb {
+        raw: out,
+        width: thumb.width,
+        height: thumb.height,
+    })
 }
 
 #[cfg(test)]

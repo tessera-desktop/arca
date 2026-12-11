@@ -195,7 +195,7 @@ after you left a large thumbnail grid.
    not Arca's ancestor.
 5. **Frames in `liboptics_*`** point at the toolkit. In development builds
    these libraries load from `../optics/build` (see
-   [Local Optics Development](../dev/optics-local-development.md)); fix
+   [Local Worktree](../dev/local-worktree.md)); fix
    there, rebuild with `meson compile -C ../optics/build`, and restart Arca.
    Debug Optics builds also validate the retained store every frame and abort
    with `optics-ui: retained store invariant violated: …` instead of hanging.

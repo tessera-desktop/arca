@@ -4,7 +4,7 @@ This guide covers building distribution packages (Arch Linux, Debian/Ubuntu,
 Fedora, and Flatpak) for Arca from source releases.
 
 Daily source-tree development does not require packaging or installing Arca to the
-system; see [Local Optics Development](optics-local-development.md) instead.
+system; see [Local Worktree](local-worktree.md) instead.
 
 ---
 
@@ -19,7 +19,7 @@ Arca links against the **Optics** C libraries via their official Rust bindings:
 - `optics-app` — Application shell that runs an `optics-ui` interface in an
   `optics-window` window.
 - `optics-window` — Wayland windowing, platform surface, and frame cadence.
-- `optics-ui` and `optics-ui-sys` — Immediate-mode UI layout and primitives.
+- `optics-ui` — Immediate-mode UI layout, primitives, motion, and vector icons.
 - `optics-gfx` — GPU Vulkan rendering backend.
 
 Optics `v0.0.88` ships no SVG library (Optics ADR-0174); Arca decodes its own
@@ -71,6 +71,8 @@ In canonical packaging mode:
 - Approved external crates are strictly limited:
   - `image` (with features `png` and `jpeg` only)
   - `serde` and `serde_json` (used for the XDG desktop portal prompter protocol)
+  - `log` (logging facade; concrete logger is in-tree)
+  - `roxmltree` and `svgtypes` (bundled SVG icon decoding in `arca-ui`)
 
 ---
 
@@ -150,11 +152,13 @@ A distribution package installs the following files:
 |-------------|--------------------|-------------|---------|
 | `target/release/arca` | `/usr/bin/arca` | `0755` | Primary executable |
 | `assets/org.tessera.Arca.desktop` | `/usr/share/applications/org.tessera.Arca.desktop` | `0644` | XDG Desktop entry |
-| `assets/arca.desktop` | `/usr/share/applications/arca.desktop` | `0644` | Legacy compatibility symlink |
+| `assets/arca.desktop` | `/usr/share/applications/arca.desktop` | `0644` | Legacy compatibility desktop entry |
 | `assets/org.tessera.Arca.metainfo.xml` | `/usr/share/metainfo/org.tessera.Arca.metainfo.xml` | `0644` | AppStream metadata |
-| `assets/icons/folder.svg` | `/usr/share/icons/hicolor/scalable/apps/arca.svg` | `0644` | Scalable application icon |
-| `assets/icons/*.svg` | `/usr/share/arca/icons/*.svg` | `0644` | Bundled UI icon set |
+| `assets/arca.svg` | `/usr/share/icons/hicolor/scalable/apps/arca.svg` | `0644` | Scalable application icon |
 | `LICENSE` | `/usr/share/licenses/arca/LICENSE` | `0644` | License file |
+
+> Note: Arca's UI icons (`assets/icons/*.svg`) are embedded at compile time via
+> `include_str!` and do not need to be installed as separate runtime files.
 
 ### Desktop Entry & MIME Associations
 
@@ -169,10 +173,10 @@ Comment=Browse and manage files on Wayland
 Exec=arca %U
 Icon=arca
 Terminal=false
-Categories=System;FileTools;FileManager;Utility;Core;
+Categories=System;FileTools;FileManager;Core;
 MimeType=inode/directory;x-scheme-handler/file;
 StartupNotify=true
-StartupWMClass=arca
+StartupWMClass=io.arca.Arca
 Keywords=files;folders;directory;manager;explore;
 ```
 
@@ -218,13 +222,13 @@ and standard output), requiring zero external D-Bus daemon registration.
 ```bash
 # Maintainer: Ming Li <me@hihusky.com>
 pkgname=arca
-pkgver=0.2.1
+pkgver=0.2.20
 pkgrel=1
 pkgdesc="A fast file manager for Wayland, built on the optics stack"
 arch=('x86_64' 'aarch64')
-url="https://github.com/aegis-shell/arca"
+url="https://github.com/atrium-desktop/arca"
 license=('MIT')
-depends=('wayland' 'vulkan-icd-loader' 'libxkbcommon' 'fontconfig' 'freetype2' 'harfbuzz')
+depends=('wayland' 'vulkan-icd-loader' 'libxkbcommon' 'fontconfig' 'freetype2' 'harfbuzz' 'fribidi')
 makedepends=('cargo' 'pkg-config' 'optics' 'binutils')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
 sha256sums=('SKIP')
@@ -252,7 +256,7 @@ package() {
     install -Dm755 "target/release/arca" "$pkgdir/usr/bin/arca"
     install -Dm644 "assets/org.tessera.Arca.desktop" "$pkgdir/usr/share/applications/org.tessera.Arca.desktop"
     ln -s "org.tessera.Arca.desktop" "$pkgdir/usr/share/applications/arca.desktop"
-    install -Dm644 "assets/icons/folder.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/arca.svg"
+    install -Dm644 "assets/arca.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/arca.svg"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
 ```
@@ -286,11 +290,11 @@ override_dh_auto_install:
 
 ```spec
 Name:           arca
-Version:        0.2.1
+Version:        0.2.20
 Release:        1%{?dist}
 Summary:        A fast file manager for Wayland, built on the optics stack
 License:        MIT
-URL:            https://github.com/aegis-shell/arca
+URL:            https://github.com/atrium-desktop/arca
 Source0:        %{url}/archive/v%{version}/%{name}-%{version}.tar.gz
 
 BuildRequires:  cargo
@@ -311,6 +315,7 @@ Requires:       xkbcommon
 Requires:       fontconfig
 Requires:       freetype
 Requires:       harfbuzz
+Requires:       fribidi
 
 %description
 Arca is a fast file manager for Wayland, designed as a companion application
@@ -331,7 +336,7 @@ scripts/check-optics-link.sh --expect static target/release/arca
 install -Dm755 target/release/arca %{buildroot}%{_bindir}/arca
 install -Dm644 assets/org.tessera.Arca.desktop %{buildroot}%{_datadir}/applications/org.tessera.Arca.desktop
 install -Dm644 assets/org.tessera.Arca.metainfo.xml %{buildroot}%{_metainfodir}/org.tessera.Arca.metainfo.xml
-install -Dm644 assets/icons/folder.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/arca.svg
+install -Dm644 assets/arca.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/arca.svg
 
 %files
 %license LICENSE
@@ -374,8 +379,8 @@ install -Dm644 assets/icons/folder.svg %{buildroot}%{_datadir}/icons/hicolor/sca
       "sources": [
         {
           "type": "git",
-          "url": "https://github.com/aegis-shell/optics.git",
-          "tag": "v0.0.90"
+          "url": "https://github.com/ming2k/optics.git",
+          "tag": "v0.0.106"
         }
       ]
     },
@@ -389,7 +394,7 @@ install -Dm644 assets/icons/folder.svg %{buildroot}%{_datadir}/icons/hicolor/sca
         "install -Dm755 target/release/arca /app/bin/arca",
         "install -Dm644 assets/org.tessera.Arca.desktop /app/share/applications/org.tessera.Arca.desktop",
         "install -Dm644 assets/org.tessera.Arca.metainfo.xml /app/share/metainfo/org.tessera.Arca.metainfo.xml",
-        "install -Dm644 assets/icons/folder.svg /app/share/icons/hicolor/scalable/apps/org.tessera.Arca.svg"
+        "install -Dm644 assets/arca.svg /app/share/icons/hicolor/scalable/apps/org.tessera.Arca.svg"
       ],
       "sources": [
         {

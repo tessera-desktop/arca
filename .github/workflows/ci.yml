@@ -8,7 +8,7 @@ on:
 env:
   CARGO_TERM_COLOR: always
   # The pinned Optics version. Keep this in lockstep with Cargo.toml.
-  OPTICS_TAG: v0.0.93
+  OPTICS_TAG: v0.0.106
 
 jobs:
   architecture:
@@ -21,7 +21,7 @@ jobs:
       # The CI checkout of Optics must be the same tag the manifest resolves.
       - name: Optics tag matches the workflow pin
         run: |
-          pinned=$(sed -n 's/.*tag = "\(v[^"]*\)".*/\1/p' Cargo.toml | sort -u)
+          pinned=$(sh scripts/optics-release-ref.sh Cargo.toml)
           test "$pinned" = "$OPTICS_TAG" || {
             echo "Cargo.toml pins $pinned but OPTICS_TAG is $OPTICS_TAG" >&2
             exit 1

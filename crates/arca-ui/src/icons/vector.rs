@@ -1,9 +1,10 @@
 //! SVG → optics-ui vector icon lowering.
 //!
-//! Optics v0.0.88 carries no format parsers (Optics ADR-0174): an icon is an
-//! `optics_ui_icon_desc`, a command stream in a 24×24 logical box split into
-//! colour runs. This module decodes Arca's SVG artwork with `roxmltree` and
-//! `svgtypes` and lowers it into that form (ADR-0025).
+//! Optics carries no format parsers (Optics ADR-0174): an application describes
+//! its glyphs in a 24×24 logical box via the safe [`optics_ui::IconPath`] /
+//! [`optics_ui::VectorIcon`] builder (Optics ADR-0203). This module decodes
+//! Arca's SVG artwork with `roxmltree` and `svgtypes` and lowers it into that
+//! form (ADR-0025).
 //!
 //! The supported subset is what icon artwork needs: `<g>`, `<path>`, `<rect>`
 //! (with `rx`/`ry`), `<circle>`, `<ellipse>`, `<line>`, `<polyline>` and
@@ -17,34 +18,23 @@
 //!
 //! Each painted element becomes its own colour run, so overlapping shapes
 //! composite exactly as SVG paints them. Paint semantics follow the icon
-//! runtime: `currentColor` becomes run colour
-//! `0`, which the widget tints with the live theme foreground; a solid colour
-//! becomes a premultiplied `0xAARRGGBB` with every applicable opacity folded
-//! into alpha. Stroke width, caps and joins are chosen by the widget, not the
-//! artwork. The icon rasterizer fills with the non-zero rule, so `fill-rule`
-//! is not carried; holes must be drawn with opposite winding (all current
-//! assets are).
+//! runtime: `currentColor` becomes an uncoloured run tinted with the live theme
+//! foreground; a solid colour becomes a premultiplied [`optics_ui::Color`] with
+//! every applicable opacity folded into alpha. Stroke width, caps and joins are
+//! chosen by the widget, not the artwork. The icon rasterizer fills with the
+//! non-zero rule, so `fill-rule` is not carried; holes must be drawn with
+//! opposite winding (all current assets are).
 
 use std::fmt;
 use std::str::FromStr;
 
-use optics_ui_sys::{
-    optics_gfx_color, optics_ui_icon_cmd, optics_ui_icon_cmd_kind as Kind, optics_ui_icon_paint,
-    optics_ui_icon_run,
-};
+use optics_ui::{Color, IconPath, VectorIcon};
 
 /// The icon runtime's logical box edge, in icon units.
 const ICON_BOX: f64 = 24.0;
 
 /// Cubic Bézier circle-quadrant control distance (4/3·(√2−1)).
 const KAPPA: f64 = 0.552_284_749_830_793_4;
-
-/// A decoded icon: the command stream and the colour runs that cover it.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct VectorIcon {
-    pub(crate) cmds: Vec<optics_ui_icon_cmd>,
-    pub(crate) runs: Vec<optics_ui_icon_run>,
-}
 
 /// Why an SVG could not be lowered to a vector icon.
 #[derive(Debug, Clone, PartialEq)]
@@ -85,8 +75,8 @@ impl fmt::Display for DecodeError {
 
 impl std::error::Error for DecodeError {}
 
-/// Decode `svg` and lower it into the 24×24 icon box. A non-square viewBox is
-/// scaled uniformly and centred, matching `preserveAspectRatio="xMidYMid"`.
+/// Decode `svg` and lower it into a 24×24 [`VectorIcon`]. A non-square viewBox
+/// is scaled uniformly and centred, matching `preserveAspectRatio="xMidYMid"`.
 pub(crate) fn decode(svg: &str) -> Result<VectorIcon, DecodeError> {
     let doc = roxmltree::Document::parse(svg).map_err(|e| DecodeError::Xml(e.to_string()))?;
     let root = doc.root_element();
@@ -126,7 +116,7 @@ pub(crate) fn decode(svg: &str) -> Result<VectorIcon, DecodeError> {
     for child in root.children().filter(roxmltree::Node::is_element) {
         out.node(child, &style, to_box)?;
     }
-    if out.icon.cmds.is_empty() {
+    if out.icon.is_empty() {
         return Err(DecodeError::Empty);
     }
     Ok(out.icon)
@@ -140,6 +130,15 @@ enum Paint {
     None,
     CurrentColor,
     Solid(svgtypes::Color),
+}
+
+/// The resolved colour of a single painted run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunColor {
+    /// Theme foreground (`currentColor`).
+    ThemeForeground,
+    /// Fixed premultiplied colour.
+    Fixed(Color),
 }
 
 /// The inherited presentation attributes that affect icon output.
@@ -216,24 +215,19 @@ fn paint(
 }
 
 /// The run colour for `paint` at `opacity`, or `None` when nothing would be
-/// visible. `0` is reserved by the runtime for "theme foreground", so a solid
-/// colour is never allowed to collapse to it.
-fn run_color(paint: Paint, opacity: f64) -> Option<optics_gfx_color> {
+/// visible. `Color::TRANSPARENT` is reserved by the runtime for "theme
+/// foreground", so a solid colour with zero alpha is dropped rather than
+/// collapsing to it.
+fn run_color(paint: Paint, opacity: f64) -> Option<RunColor> {
     match paint {
         Paint::None => None,
-        Paint::CurrentColor => Some(0),
+        Paint::CurrentColor => Some(RunColor::ThemeForeground),
         Paint::Solid(c) => {
-            let a = (f64::from(c.alpha) * opacity).round().clamp(0.0, 255.0);
-            if a == 0.0 {
+            let a = (f64::from(c.alpha) * opacity).round().clamp(0.0, 255.0) as u8;
+            if a == 0 {
                 return None;
             }
-            let premul = |ch: u8| (f64::from(ch) * a / 255.0).round() as u32;
-            Some(
-                ((a as u32) << 24)
-                    | (premul(c.red) << 16)
-                    | (premul(c.green) << 8)
-                    | premul(c.blue),
-            )
+            Some(RunColor::Fixed(Color::rgba(c.red, c.green, c.blue, a)))
         }
     }
 }
@@ -282,7 +276,7 @@ impl Affine {
     }
 }
 
-/// Accumulates commands and runs for one icon.
+/// Accumulates paths and paint runs into one [`VectorIcon`].
 #[derive(Default)]
 struct Lowering {
     icon: VectorIcon,
@@ -323,87 +317,67 @@ impl Lowering {
             return Ok(());
         }
 
-        let mut geom = Vec::new();
-        shape(node, ts, &mut geom)?;
+        let geom = shape(node, ts)?;
         if geom.is_empty() {
             return Ok(());
         }
         // A shape with both fill and stroke paints the fill first, then the
-        // stroke on top, as SVG's default paint-order does.
-        if let Some(color) = run_color(style.fill, style.fill_opacity * style.opacity) {
-            self.push_run(
-                &geom,
-                color,
-                optics_ui_icon_paint::OPTICS_UI_ICON_PAINT_FILL,
-            );
-        }
-        if let Some(color) = run_color(style.stroke, style.stroke_opacity * style.opacity) {
-            self.push_run(
-                &geom,
-                color,
-                optics_ui_icon_paint::OPTICS_UI_ICON_PAINT_STROKE,
-            );
+        // stroke on top, as SVG's default paint-order does. Each shape stays its
+        // own run: merging adjacent shapes of the same colour would cancel
+        // counter-wound overlaps under the non-zero fill rule.
+        let fill = run_color(style.fill, style.fill_opacity * style.opacity);
+        let stroke = run_color(style.stroke, style.stroke_opacity * style.opacity);
+        match (fill, stroke) {
+            (Some(fill_color), Some(stroke_color)) => {
+                let icon = std::mem::take(&mut self.icon);
+                let icon = match fill_color {
+                    RunColor::ThemeForeground => icon.fill(geom.clone()),
+                    RunColor::Fixed(c) => icon.fill_colored(geom.clone(), c),
+                };
+                self.icon = match stroke_color {
+                    RunColor::ThemeForeground => icon.stroke(geom),
+                    RunColor::Fixed(c) => icon.stroke_colored(geom, c),
+                };
+            }
+            (Some(fill_color), None) => {
+                let icon = std::mem::take(&mut self.icon);
+                self.icon = match fill_color {
+                    RunColor::ThemeForeground => icon.fill(geom),
+                    RunColor::Fixed(c) => icon.fill_colored(geom, c),
+                };
+            }
+            (None, Some(stroke_color)) => {
+                let icon = std::mem::take(&mut self.icon);
+                self.icon = match stroke_color {
+                    RunColor::ThemeForeground => icon.stroke(geom),
+                    RunColor::Fixed(c) => icon.stroke_colored(geom, c),
+                };
+            }
+            (None, None) => {}
         }
         Ok(())
-    }
-
-    /// Append `geom` as its own run.
-    ///
-    /// Runs are never merged, even when adjacent shapes share a colour: SVG
-    /// fills every element independently, but the runtime fills a run as one
-    /// non-zero path, so merging a counter-clockwise shape into a clockwise
-    /// one of the same colour would cancel their overlap into a hole.
-    fn push_run(
-        &mut self,
-        geom: &[optics_ui_icon_cmd],
-        color: optics_gfx_color,
-        paint: optics_ui_icon_paint,
-    ) {
-        let first_cmd = self.icon.cmds.len() as u32;
-        let count = geom.len() as u32;
-        self.icon.cmds.extend_from_slice(geom);
-        self.icon.runs.push(optics_ui_icon_run {
-            first_cmd,
-            count,
-            color,
-            paint,
-            _pad: [0; 3],
-        });
-    }
-}
-
-fn cmd(kind: Kind, params: &[f32]) -> optics_ui_icon_cmd {
-    let mut p = [0.0f32; 6];
-    p[..params.len()].copy_from_slice(params);
-    optics_ui_icon_cmd {
-        kind,
-        _pad: [0; 3],
-        params: p,
     }
 }
 
 /// Emit `node`'s outline in icon-box coordinates.
-fn shape(
-    node: roxmltree::Node<'_, '_>,
-    ts: Affine,
-    out: &mut Vec<optics_ui_icon_cmd>,
-) -> Result<(), DecodeError> {
+fn shape(node: roxmltree::Node<'_, '_>, ts: Affine) -> Result<IconPath, DecodeError> {
     let num = |name| Ok::<f64, DecodeError>(number(node, name)?.unwrap_or(0.0));
+    let mut path = IconPath::new();
     match node.tag_name().name() {
         "path" => {
             let Some(d) = node.attribute("d") else {
-                return Ok(());
+                return Ok(path);
             };
             for seg in svgtypes::SimplifyingPathParser::from(d) {
                 use svgtypes::SimplePathSegment as S;
-                match seg.map_err(|_| attr_err(node, "d", d))? {
+                path = match seg.map_err(|_| attr_err(node, "d", d))? {
                     S::MoveTo { x, y } => {
                         let (x, y) = ts.apply(x, y);
-                        out.push(cmd(Kind::OPTICS_UI_ICON_CMD_MOVE, &[x, y]));
+                        path.move_to(x, y)
                     }
                     S::LineTo { x, y } => {
                         let (x, y) = ts.apply(x, y);
-                        out.push(cmd(Kind::OPTICS_UI_ICON_CMD_LINE, &[x, y]));
+                        path.line_to(x, y)
                     }
                     S::CurveTo {
                         x1,
@@ -416,21 +390,21 @@ fn shape(
                         let (x1, y1) = ts.apply(x1, y1);
                         let (x2, y2) = ts.apply(x2, y2);
                         let (x, y) = ts.apply(x, y);
-                        out.push(cmd(Kind::OPTICS_UI_ICON_CMD_CUBIC, &[x1, y1, x2, y2, x, y]));
+                        path.cubic_to(x1, y1, x2, y2, x, y)
                     }
                     S::Quadratic { x1, y1, x, y } => {
                         let (x1, y1) = ts.apply(x1, y1);
                         let (x, y) = ts.apply(x, y);
-                        out.push(cmd(Kind::OPTICS_UI_ICON_CMD_QUAD, &[x1, y1, x, y]));
+                        path.quad_to(x1, y1, x, y)
                     }
-                    S::ClosePath => out.push(cmd(Kind::OPTICS_UI_ICON_CMD_CLOSE, &[])),
-                }
+                    S::ClosePath => path.close(),
+                };
             }
         }
         "rect" => {
             let (x, y, w, h) = (num("x")?, num("y")?, num("width")?, num("height")?);
             if w <= 0.0 || h <= 0.0 {
-                return Ok(());
+                return Ok(path);
             }
             // An absent rx/ry takes the other's value (SVG 1.1 §9.2).
             let (rx, ry) = match (number(node, "rx")?, number(node, "ry")?) {
@@ -442,61 +416,56 @@ fn shape(
             if rx == 0.0 && ry == 0.0 && ts.is_axis_aligned() {
                 let (x0, y0) = ts.apply(x, y);
                 let (x1, y1) = ts.apply(x + w, y + h);
-                out.push(cmd(
-                    Kind::OPTICS_UI_ICON_CMD_RECT,
-                    &[x0, y0, x1 - x0, y1 - y0],
-                ));
+                path = path.rect(x0, y0, x1 - x0, y1 - y0);
             } else {
-                rounded_rect(ts, x, y, w, h, rx, ry, out);
+                path = rounded_rect(ts, x, y, w, h, rx, ry, path);
             }
         }
         "circle" => {
             let (cx, cy, r) = (num("cx")?, num("cy")?, num("r")?);
             if r <= 0.0 {
-                return Ok(());
+                return Ok(path);
             }
             if ts.is_similarity() {
                 let (x, y) = ts.apply(cx, cy);
                 let r = (r * ts.uniform_scale()) as f32;
-                out.push(cmd(Kind::OPTICS_UI_ICON_CMD_CIRCLE, &[x, y, r]));
+                path = path.circle(x, y, r);
             } else {
-                ellipse(ts, cx, cy, r, r, out);
+                path = ellipse(ts, cx, cy, r, r, path);
             }
         }
         "ellipse" => {
             let (cx, cy, rx, ry) = (num("cx")?, num("cy")?, num("rx")?, num("ry")?);
             if rx > 0.0 && ry > 0.0 {
-                ellipse(ts, cx, cy, rx, ry, out);
+                path = ellipse(ts, cx, cy, rx, ry, path);
             }
         }
         "line" => {
             let (x1, y1) = ts.apply(num("x1")?, num("y1")?);
             let (x2, y2) = ts.apply(num("x2")?, num("y2")?);
-            out.push(cmd(Kind::OPTICS_UI_ICON_CMD_MOVE, &[x1, y1]));
-            out.push(cmd(Kind::OPTICS_UI_ICON_CMD_LINE, &[x2, y2]));
+            path = path.move_to(x1, y1).line_to(x2, y2);
         }
         name @ ("polyline" | "polygon") => {
             let Some(points) = node.attribute("points") else {
-                return Ok(());
+                return Ok(path);
             };
             let mut first = true;
             for (px, py) in svgtypes::PointsParser::from(points) {
                 let (x, y) = ts.apply(px, py);
-                let kind = if first {
-                    Kind::OPTICS_UI_ICON_CMD_MOVE
+                path = if first {
+                    path.move_to(x, y)
                 } else {
-                    Kind::OPTICS_UI_ICON_CMD_LINE
+                    path.line_to(x, y)
                 };
-                out.push(cmd(kind, &[x, y]));
                 first = false;
             }
             if name == "polygon" && !first {
-                out.push(cmd(Kind::OPTICS_UI_ICON_CMD_CLOSE, &[]));
+                path = path.close();
             }
         }
         _ => unreachable!("filtered by Lowering::node"),
     }
-    Ok(())
+    Ok(path)
 }
 
 /// A (possibly rounded) rectangle as a closed path, for transforms that do
@@ -513,50 +482,50 @@ fn rounded_rect(
     h: f64,
     rx: f64,
     ry: f64,
-    out: &mut Vec<optics_ui_icon_cmd>,
-) {
+    mut path: IconPath,
+) -> IconPath {
     let (kx, ky) = (rx * KAPPA, ry * KAPPA);
     let (r, b) = (x + w, y + h);
-    let mv = |out: &mut Vec<_>, px, py| {
+    let mv = |p: IconPath, px, py| {
         let (px, py) = ts.apply(px, py);
-        out.push(cmd(Kind::OPTICS_UI_ICON_CMD_MOVE, &[px, py]));
+        p.move_to(px, py)
     };
-    let ln = |out: &mut Vec<_>, px, py| {
+    let ln = |p: IconPath, px, py| {
         let (px, py) = ts.apply(px, py);
-        out.push(cmd(Kind::OPTICS_UI_ICON_CMD_LINE, &[px, py]));
+        p.line_to(px, py)
     };
-    let cu = |out: &mut Vec<_>, c1: (f64, f64), c2: (f64, f64), p: (f64, f64)| {
+    let cu = |p: IconPath, c1: (f64, f64), c2: (f64, f64), end: (f64, f64)| {
         let (a, b) = ts.apply(c1.0, c1.1);
         let (c, d) = ts.apply(c2.0, c2.1);
-        let (e, f) = ts.apply(p.0, p.1);
-        out.push(cmd(Kind::OPTICS_UI_ICON_CMD_CUBIC, &[a, b, c, d, e, f]));
+        let (e, f) = ts.apply(end.0, end.1);
+        p.cubic_to(a, b, c, d, e, f)
     };
     let rounded = rx > 0.0 && ry > 0.0;
-    mv(out, x + rx, y);
-    ln(out, r - rx, y);
+    path = mv(path, x + rx, y);
+    path = ln(path, r - rx, y);
     if rounded {
-        cu(out, (r - rx + kx, y), (r, y + ry - ky), (r, y + ry));
+        path = cu(path, (r - rx + kx, y), (r, y + ry - ky), (r, y + ry));
     }
-    ln(out, r, b - ry);
+    path = ln(path, r, b - ry);
     if rounded {
-        cu(out, (r, b - ry + ky), (r - rx + kx, b), (r - rx, b));
+        path = cu(path, (r, b - ry + ky), (r - rx + kx, b), (r - rx, b));
     }
-    ln(out, x + rx, b);
+    path = ln(path, x + rx, b);
     if rounded {
-        cu(out, (x + rx - kx, b), (x, b - ry + ky), (x, b - ry));
+        path = cu(path, (x + rx - kx, b), (x, b - ry + ky), (x, b - ry));
     }
-    ln(out, x, y + ry);
+    path = ln(path, x, y + ry);
     if rounded {
-        cu(out, (x, y + ry - ky), (x + rx - kx, y), (x + rx, y));
+        path = cu(path, (x, y + ry - ky), (x + rx - kx, y), (x + rx, y));
     }
-    out.push(cmd(Kind::OPTICS_UI_ICON_CMD_CLOSE, &[]));
+    path.close()
 }
 
 /// An ellipse as four cubic quadrants (clockwise from the rightmost point).
-fn ellipse(ts: Affine, cx: f64, cy: f64, rx: f64, ry: f64, out: &mut Vec<optics_ui_icon_cmd>) {
+fn ellipse(ts: Affine, cx: f64, cy: f64, rx: f64, ry: f64, mut path: IconPath) -> IconPath {
     let (kx, ky) = (rx * KAPPA, ry * KAPPA);
     let (x0, y0) = ts.apply(cx + rx, cy);
-    out.push(cmd(Kind::OPTICS_UI_ICON_CMD_MOVE, &[x0, y0]));
+    path = path.move_to(x0, y0);
     let quadrants = [
         ((cx + rx, cy + ky), (cx + kx, cy + ry), (cx, cy + ry)),
         ((cx - kx, cy + ry), (cx - rx, cy + ky), (cx - rx, cy)),
@@ -567,9 +536,9 @@ fn ellipse(ts: Affine, cx: f64, cy: f64, rx: f64, ry: f64, out: &mut Vec<optics_
         let (a, b) = ts.apply(c1.0, c1.1);
         let (c, d) = ts.apply(c2.0, c2.1);
         let (e, f) = ts.apply(p.0, p.1);
-        out.push(cmd(Kind::OPTICS_UI_ICON_CMD_CUBIC, &[a, b, c, d, e, f]));
+        path = path.cubic_to(a, b, c, d, e, f);
     }
-    out.push(cmd(Kind::OPTICS_UI_ICON_CMD_CLOSE, &[]));
+    path.close()
 }
 
 // ── Attribute helpers ───────────────────────────────────────────────────────
@@ -615,9 +584,33 @@ fn unsupported(node: roxmltree::Node<'_, '_>, what: &str) -> DecodeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use optics_ui::Ui;
+    use optics_ui::sys::{
+        optics_ui_icon_cmd, optics_ui_icon_cmd_kind as Kind, optics_ui_icon_paint,
+        optics_ui_icon_run,
+    };
 
-    fn kinds(icon: &VectorIcon) -> Vec<Kind> {
-        icon.cmds.iter().map(|c| c.kind).collect()
+    /// Register `icon` on a headless context and read back the registered
+    /// command and run tables so assertions verify the exact stream optics-ui
+    /// rasterises.
+    fn inspect(icon: &VectorIcon) -> (Vec<optics_ui_icon_cmd>, Vec<optics_ui_icon_run>) {
+        let mut ui = Ui::headless().expect("headless ui");
+        let id = ui.register_icon(icon).expect("vector icon registers");
+        // SAFETY: `ui` is live and `id` was just registered on it.
+        let desc = unsafe {
+            let ptr = optics_ui::sys::optics_ui_icon_info(ui.as_raw(), id.raw());
+            assert!(!ptr.is_null(), "registered icon must have descriptor info");
+            &*ptr
+        };
+        // SAFETY: descriptor slices live until `ui` is dropped or unregistered.
+        let cmds = unsafe { std::slice::from_raw_parts(desc.cmds, desc.count as usize) }.to_vec();
+        let runs =
+            unsafe { std::slice::from_raw_parts(desc.runs, desc.run_count as usize) }.to_vec();
+        (cmds, runs)
+    }
+
+    fn kinds(cmds: &[optics_ui_icon_cmd]) -> Vec<Kind> {
+        cmds.iter().map(|c| c.kind).collect()
     }
 
     #[test]
@@ -628,11 +621,12 @@ mod tests {
                </svg>"#,
         )
         .unwrap();
-        assert_eq!(icon.runs.len(), 1);
-        assert_eq!(icon.runs[0].color, 0);
-        assert_eq!(icon.runs[0].count as usize, icon.cmds.len());
+        let (cmds, runs) = inspect(&icon);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].color, 0);
+        assert_eq!(runs[0].count as usize, cmds.len());
         assert_eq!(
-            icon.runs[0].paint,
+            runs[0].paint,
             optics_ui_icon_paint::OPTICS_UI_ICON_PAINT_FILL
         );
     }
@@ -648,9 +642,10 @@ mod tests {
                </svg>"#,
         )
         .unwrap();
-        assert_eq!(icon.runs.len(), 2);
-        assert_eq!((icon.runs[0].first_cmd, icon.runs[0].count), (0, 5));
-        assert_eq!((icon.runs[1].first_cmd, icon.runs[1].count), (5, 5));
+        let (_, runs) = inspect(&icon);
+        assert_eq!(runs.len(), 2);
+        assert_eq!((runs[0].first_cmd, runs[0].count), (0, 5));
+        assert_eq!((runs[1].first_cmd, runs[1].count), (5, 5));
     }
 
     #[test]
@@ -662,9 +657,10 @@ mod tests {
                 </svg>"##,
         )
         .unwrap();
-        assert_eq!(icon.runs.len(), 2);
-        assert_eq!(icon.runs[0].color, 0xFFFF_8000);
-        assert_eq!(icon.runs[1].color, 0x4040_4040, "25% white, premultiplied");
+        let (_, runs) = inspect(&icon);
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].color, 0xFFFF_8000);
+        assert_eq!(runs[1].color, 0x4040_4040, "25% white, premultiplied");
     }
 
     #[test]
@@ -676,16 +672,17 @@ mod tests {
                </svg>"#,
         )
         .unwrap();
+        let (cmds, runs) = inspect(&icon);
         assert_eq!(
-            kinds(&icon),
+            kinds(&cmds),
             [
                 Kind::OPTICS_UI_ICON_CMD_RECT,
                 Kind::OPTICS_UI_ICON_CMD_CIRCLE
             ]
         );
-        assert_eq!(&icon.cmds[0].params[..4], &[1.0, 2.0, 3.0, 4.0]);
-        assert_eq!(&icon.cmds[1].params[..3], &[12.0, 12.0, 5.0]);
-        assert_eq!(icon.runs[0].color, 0xFF00_0000, "SVG initial fill is black");
+        assert_eq!(&cmds[0].params[..4], &[1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(&cmds[1].params[..3], &[12.0, 12.0, 5.0]);
+        assert_eq!(runs[0].color, 0xFF00_0000, "SVG initial fill is black");
     }
 
     #[test]
@@ -697,7 +694,8 @@ mod tests {
                </svg>"#,
         )
         .unwrap();
-        let k = kinds(&icon);
+        let (cmds, _) = inspect(&icon);
+        let k = kinds(&cmds);
         assert_eq!(
             k.iter()
                 .filter(|k| **k == Kind::OPTICS_UI_ICON_CMD_CUBIC)
@@ -721,9 +719,10 @@ mod tests {
                </svg>"#,
         )
         .unwrap();
+        let (cmds, _) = inspect(&icon);
         // Width 48 → 24 (scale 0.5); height 12 centred in 24 → y offset 6.
-        assert_eq!(&icon.cmds[0].params[..2], &[0.0, 6.0]);
-        assert_eq!(&icon.cmds[1].params[..2], &[24.0, 18.0]);
+        assert_eq!(&cmds[0].params[..2], &[0.0, 6.0]);
+        assert_eq!(&cmds[1].params[..2], &[24.0, 18.0]);
     }
 
     #[test]
@@ -736,12 +735,10 @@ mod tests {
                 </svg>"##,
         )
         .unwrap();
-        assert_eq!(icon.runs[0].color, 0xFF00_FF00);
-        assert_eq!(&icon.cmds[0].params[..2], &[10.0, 0.0]);
-        assert_eq!(
-            icon.cmds.last().unwrap().kind,
-            Kind::OPTICS_UI_ICON_CMD_CLOSE
-        );
+        let (cmds, runs) = inspect(&icon);
+        assert_eq!(runs[0].color, 0xFF00_FF00);
+        assert_eq!(&cmds[0].params[..2], &[10.0, 0.0]);
+        assert_eq!(cmds.last().unwrap().kind, Kind::OPTICS_UI_ICON_CMD_CLOSE);
     }
 
     #[test]
@@ -752,9 +749,10 @@ mod tests {
                </svg>"#,
         )
         .unwrap();
-        assert_eq!(icon.runs.len(), 1);
+        let (_, runs) = inspect(&icon);
+        assert_eq!(runs.len(), 1);
         assert_eq!(
-            icon.runs[0].paint,
+            runs[0].paint,
             optics_ui_icon_paint::OPTICS_UI_ICON_PAINT_STROKE
         );
     }

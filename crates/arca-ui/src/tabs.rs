@@ -1,7 +1,7 @@
 //! Browser tab strip using the optics-ui TabStrip pattern.
 
 use optics_ui::patterns::{TabAction, TabItem, TabStrip};
-use optics_ui::{Align, Frame, LayoutOpts};
+use optics_ui::{Align, Frame, Input, Insets, MouseButton};
 
 use crate::app::UiApp;
 use crate::icons::ids;
@@ -15,22 +15,14 @@ fn tab_title(cwd: &str) -> String {
         .unwrap_or_else(|| "/".into())
 }
 
-pub(crate) fn build_tabs(
-    app: &mut UiApp,
-    frame: &mut Frame,
-    input: &optics_ui::Input,
-    _tones: &Tones,
-) {
+pub(crate) fn build_tabs(app: &mut UiApp, frame: &mut Frame, input: &Input, _tones: &Tones) {
     let icons = app.icons;
-    frame.size_next(0.0, 38.0);
     frame
         .row()
-        .with_opts(&LayoutOpts {
-            gap: 6.0,
-            padding: optics_ui::Insets::all(4.0),
-            cross: Align::Center,
-            ..Default::default()
-        })
+        .height(38.0)
+        .gap(6.0)
+        .padding(Insets::all(4.0))
+        .cross(Align::Center)
         .show(|frame| {
             let tabs: Vec<TabItem> = app
                 .state
@@ -45,7 +37,7 @@ pub(crate) fn build_tabs(
 
             let active_idx = app.state.active_tab_index();
 
-            let strip = TabStrip::new("##main-tabs")
+            let strip = TabStrip::new("main-tabs")
                 .height(30.0)
                 .min_tab_width(100.0)
                 .max_tab_width(180.0)
@@ -85,18 +77,13 @@ pub(crate) fn build_tabs(
             // A press that landed on the strip itself (tab / close / new button)
             // suppresses the move grab: the strip owns the gesture — a tab drag
             // must reorder tabs, not move the window.
-            let raw_in = input.as_raw();
-            if raw_in.mouse_pressed[0]
+            if input.mouse_pressed(MouseButton::Left)
                 && !close_clicked
                 && !matches!(action, TabAction::PressedOnTab)
             {
-                let cursor = raw_in.cursor;
-                let display = raw_in.display_size;
-                if cursor.y >= 0.0
-                    && cursor.y <= 38.0
-                    && cursor.x >= 0.0
-                    && cursor.x < display.x - 34.0
-                {
+                let (cx, cy) = input.cursor();
+                let (dw, _) = input.display_size();
+                if (0.0..=38.0).contains(&cy) && cx >= 0.0 && cx < dw - 34.0 {
                     optics_window::window_start_move();
                 }
             }

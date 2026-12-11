@@ -16,6 +16,9 @@ goals with Arca.
 ### Inspection & Previews
 - [How to Use Quick Look Preview](use-quick-look-preview.md) — Preview images,
   audio tags with cover art, directory summaries, and text code.
+- [How to Inspect the UI with DevTools](inspect-the-ui.md) — Opt in to Optics'
+  in-process DevTools drawer, pick widgets, and read frame, damage, and
+  accessibility state without perturbing the frame.
 
 ### Desktop Integration
 - [How to Use the Portal File Picker](use-portal-file-picker.md) — Use Arca as an

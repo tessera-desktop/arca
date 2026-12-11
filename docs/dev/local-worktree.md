@@ -1,22 +1,77 @@
-# Local Optics Development
+# Local Worktree
 
-This guide defines how to develop and integrate Arca against a local sibling
-**Optics** checkout. To keep canonical builds isolated from machine-local
-overrides while keeping Rust bindings and native C libraries strictly in sync,
-the workflow uses a linked Git worktree (`dev`) with a local Cargo `[patch]`
-plus shared-library linking (`OPTICS_DYNAMIC = "1"`), and relies on the primary
-`main` worktree (`../arca/`) and a read-only Git hook to protect the canonical
-`Cargo.lock`.
+Arca is developed in two Git worktrees of the same repository: a primary
+worktree on `main` (`../arca/`) that is always canonical, and a linked worktree
+on `local` (`../arca-local/`) that builds against unpublished sibling-repository
+state. This guide explains why that split exists, what it isolates, and how to
+develop, guard commits, and promote across it.
+
+The pattern is general: any sibling repository that Arca consumes through a
+tagged Git source can be iterated on this way. Today the only such sibling is
+**Optics**, so the concrete setup below is written for `../optics`.
+
+Contributors who change only Arca do not need a local worktree; they follow
+[Setup](setup.md).
+
+## Why a Local Worktree
+
+### The problem
+
+A Arca change often needs a matching Optics change. That collides with how
+`main` is built:
+
+1. **`main` pins a published release.** `Cargo.toml` depends on a tagged
+   Optics Git source, `main` links the matching system-installed Optics, and CI
+   builds with `--locked`. Unpublished Optics changes are invisible to that
+   build.
+2. **Rust and C must come from the same Optics commit.** `optics-build` probes
+   the C libraries with `pkg-config --exact-version` against
+   `CARGO_PKG_VERSION`, so local C libraries cannot be paired with tagged Rust
+   bindings, or the reverse.
+3. **Consuming local Optics needs a `[patch]`, and the patch must never land.**
+   Redirecting the Optics crates to `../optics/crates/*` rewrites `Cargo.lock`
+   with path entries. If either reaches `main`, `main` stops building anywhere
+   except your machine.
+4. **Production links statically; iteration wants shared libraries.** `main`
+   embeds `liboptics_*.a` archives, so every C or shader edit in Optics means a
+   Rust relink. Linking `../optics/build` dynamically through the rpath relay
+   lets a `meson compile` take effect immediately.
+5. **Both graphs are needed at the same time.** You still have to verify,
+   promote, and release from a canonical tree while local work is in flight.
+
+### Why not something simpler
+
+| Alternative | What goes wrong |
+|-------------|-----------------|
+| Commit the `[patch]` on a feature branch | `Cargo.toml` diverges between branches, and the patch rides along into squash merges and rebases |
+| Toggle `.cargo/config.toml` in one checkout | Every toggle rewrites `Cargo.lock` and invalidates `target/`; a polluted lockfile is one `git add -A` away; canonical and patched builds can never run side by side |
+| A second full clone | Works, but duplicates the object store, and `local`/`main` stop sharing refs, so promotion and reset have to go through a remote |
+| Environment variables only | Cargo cannot express a dependency `[patch]` through the environment |
+
+### How the local worktree resolves it
+
+A linked worktree shares one repository (objects, refs, hooks) but has its own
+working directory, so each problem gets an isolated home:
+
+| Problem | Resolution |
+|---------|------------|
+| Local Optics state must not reach `main` | The `[patch]` lives only in `arca-local/.cargo/config.toml`, which is untracked; `Cargo.toml` is identical on both branches |
+| Rust and C from the same commit | The `[patch]` and `OPTICS_SOURCE_DIR` / `OPTICS_BUILD_DIR` point bindings and native libraries at the same `../optics` checkout |
+| Patched `Cargo.lock` must not be committed | Each worktree has its own working copy of `Cargo.lock`; in local mode the pre-commit hook refuses a staged `Cargo.lock` and release-shaped commits, and it always refuses `.cargo/config.toml` |
+| Static production vs. fast dynamic iteration | `OPTICS_DYNAMIC = "1"` is set only in the local worktree's Cargo config; `main` keeps the default `static` feature |
+| Cache thrash between graphs | Each worktree keeps its own `target/` |
+| Canonical tree always available | `../arca` on `main` is never patched, so promotion and releases run there while `local` keeps working |
+| Getting work from `local` to `main` | Shared refs make squash-promotion and reset between `local` and `main` local operations |
 
 ## 1. Architecture and Invariants
 
-| Concern | Primary worktree (`main`) | Development worktree (`dev`) |
+| Concern | Primary worktree (`main`) | Development worktree (`local`) |
 |---------|---------------------------|------------------------------|
-| Directory | `../arca/` | `../arca-dev/` |
-| Branch | `main` | `dev` |
+| Directory | `../arca/` | `../arca-local/` |
+| Branch | `main` | `local` |
 | `Cargo.toml` | Identical; `features = ["static"]` on native Optics deps | Identical |
 | Rust bindings | Pinned Optics Git tag | Patched to `../optics/crates/*` via `.cargo/config.toml` |
-| `Cargo.lock` | Canonical, committed | Locally rewritten by Cargo `[patch]`; never committed from `dev` |
+| `Cargo.lock` | Canonical, committed | Locally rewritten by Cargo `[patch]`; never committed from `local` |
 | Cargo config | `.cargo/config.toml` absent (uses installed Optics) | Copied from [.cargo/optics-local.toml](../../.cargo/optics-local.toml) |
 | Native discovery | System-installed Optics | Sibling `../optics` via `OPTICS_SOURCE_DIR` / `OPTICS_BUILD_DIR` |
 | Native linkage | Static `liboptics_*.a` (default `static` feature) | Shared `../optics/build/` via `[env] OPTICS_DYNAMIC = "1"` + rpath relay |
@@ -24,7 +79,7 @@ plus shared-library linking (`OPTICS_DYNAMIC = "1"`), and relies on the primary
 
 ### Core invariants
 
-1. **Co-versioned Rust and C in `dev`.** Upstream `optics-build` probes C
+1. **Co-versioned Rust and C in `local`.** Upstream `optics-build` probes C
    libraries with `pkg-config --exact-version` against `CARGO_PKG_VERSION`, and
    pre-1.0 Optics SONAMEs carry the full version. Patching the Optics crates to
    `../optics/crates/*` guarantees that Rust wrappers, `-sys` crates, C headers,
@@ -32,10 +87,10 @@ plus shared-library linking (`OPTICS_DYNAMIC = "1"`), and relies on the primary
    `../optics` has bumped past the tag pinned in `Cargo.toml`.
 2. **Primary `main` owns the canonical `Cargo.lock`.** Under a local `[patch]`,
    Cargo rewrites `Cargo.lock` with path entries. That local lockfile drift is
-   an expected, isolated trade-off of the `dev` worktree; `.githooks/pre-commit`
+   an expected, isolated trade-off of the `local` worktree; `.githooks/pre-commit`
    refuses staged `Cargo.lock` edits and release-shaped commits while the patch
    is active, without mutating the Git index.
-3. **Identical manifests.** `main` and `dev` never diverge on `Cargo.toml`
+3. **Identical manifests.** `main` and `local` never diverge on `Cargo.toml`
    link settings or path dependencies. The manifest enables
    `features = ["static"]` against the tagged Git source; only the untracked
    `.cargo/config.toml` applies the local `[patch]` and `[env] OPTICS_DYNAMIC = "1"`.
@@ -52,17 +107,17 @@ plus shared-library linking (`OPTICS_DYNAMIC = "1"`), and relies on the primary
 ```text
 projects/
 ├── arca/          # primary worktree on main (canonical)
-├── arca-dev/      # linked worktree on dev (local Optics checkout)
+├── arca-local/      # linked worktree on local (local Optics checkout)
 └── optics/        # sibling Optics checkout with build/
 ```
 
 1. **Create the linked worktree** from `projects/arca/`:
    ```bash
-   git worktree add -b dev ../arca-dev main
+   git worktree add -b local ../arca-local main
    ```
-2. **Enable local Optics patching, discovery, and hooks** inside `projects/arca-dev/`:
+2. **Enable local Optics patching, discovery, and hooks** inside `projects/arca-local/`:
    ```bash
-   cd ../arca-dev
+   cd ../arca-local
    cp .cargo/optics-local.toml .cargo/config.toml
    git config core.hooksPath .githooks
    ```
@@ -78,11 +133,10 @@ projects/
 4. **Refresh the local lockfile when `../optics` is on a newer version** than
    the tag pinned in `Cargo.toml`:
    ```bash
-   cargo update -p optics-app -p optics-window -p optics-ui \
-     -p optics-ui-sys -p optics-gfx-sys
+   cargo update -p optics-app -p optics-window -p optics-ui
    ```
    Cargo locks the patched crates to the sibling checkout's version. Leave the
-   modified `Cargo.lock` unstaged in `arca-dev`.
+   modified `Cargo.lock` unstaged in `arca-local`.
 5. **Verify discovery and link mode**:
    ```bash
    cargo build -p arca
@@ -90,7 +144,7 @@ projects/
    scripts/check-optics-link.sh --expect dynamic target/debug/arca  # shared objects
    ```
 
-## 3. Daily Development (`arca-dev`)
+## 3. Daily Development (`arca-local`)
 
 ```bash
 # Recompile native Optics after C or shader edits:
@@ -101,9 +155,8 @@ cargo check --workspace
 cargo nextest run --workspace
 cargo test --workspace
 
-# After `../optics` bumps its workspace version (for example 0.0.86 -> 0.0.87):
-cargo update -p optics-app -p optics-window -p optics-ui \
-  -p optics-ui-sys -p optics-gfx-sys
+# After `../optics` bumps its workspace version (for example 0.0.106 -> 0.0.107):
+cargo update -p optics-app -p optics-window -p optics-ui
 
 # Verify the production static closure on demand:
 OPTICS_DYNAMIC=0 cargo build -p arca
@@ -113,10 +166,10 @@ scripts/check-optics-link.sh --expect static target/debug/arca
 Do not run concurrent Meson/Ninja builds against `../optics/build` from
 multiple terminals.
 
-Because Cargo rewrites `Cargo.lock` under `[patch]`, `git status` in `arca-dev`
+Because Cargo rewrites `Cargo.lock` under `[patch]`, `git status` in `arca-local`
 will normally show `M Cargo.lock`. Do **not** hide it with
 `git update-index --assume-unchanged` (that breaks rebases and branch switches)
-and do **not** stage it when committing in `arca-dev`. If you stage it by
+and do **not** stage it when committing in `arca-local`. If you stage it by
 mistake, `.githooks/pre-commit` refuses the commit cleanly and tells you to
 unstage it.
 
@@ -129,7 +182,7 @@ abort with the broken invariant instead of hanging. For a frozen window see
 
 ## 4. Feature-Level Promotion to `main`
 
-`dev` holds fine-grained WIP commits built against local Optics; `main` holds
+`local` holds fine-grained WIP commits built against local Optics; `main` holds
 curated, individually buildable atomic commits with a canonical `Cargo.lock`.
 
 ### 4.1 Publish the Optics tag first
@@ -151,7 +204,7 @@ In `projects/arca/` (primary worktree, no local `.cargo/config.toml`):
 ```bash
 cd ../arca
 git pull --ff-only
-git merge --squash dev
+git merge --squash local
 
 # Update every Optics dependency tag in Cargo.toml to vX.Y.Z, then regenerate
 # the canonical lockfile against the published tag:
@@ -175,26 +228,26 @@ Adopt Optics vX.Y.Z."
 git push origin main
 ```
 
-### 4.3 Reset `dev` onto `main`
+### 4.3 Reset `local` onto `main`
 
-Because `dev`'s changes now live in the squash commit on `main`, reset rather
+Because `local`'s changes now live in the squash commit on `main`, reset rather
 than rebase:
 
 ```bash
-cd ../arca-dev
+cd ../arca-local
 git checkout -- Cargo.lock
 git reset --hard main
 cargo check --workspace   # local [patch] and [env] still point at ../optics
 ```
 
-If `dev` is tracked on a remote, update it with
-`git push --force-with-lease origin dev`.
+If `local` is tracked on a remote, update it with
+`git push --force-with-lease origin local`.
 
-## 5. Rebasing Unpromoted `dev` Work
+## 5. Rebasing Unpromoted `local` Work
 
 ```bash
 cd ../arca && git pull --ff-only
-cd ../arca-dev
+cd ../arca-local
 git checkout -- Cargo.lock
 git rebase main
 cargo check --workspace
@@ -222,7 +275,7 @@ never unstages files or mutates the Git index:
 - [Distribution Packaging](packaging.md) — vendoring, install manifest, and
   link-gate verification.
 - [ADR-0024: Local Optics Source Patch and Read-Only Lockfile Guardrail](../adr/0024-local-optics-source-patch-and-readonly-lockfile-guardrail.md)
-  — rationale for restoring co-versioned `[patch]` in `dev` with a read-only
+  — rationale for restoring co-versioned `[patch]` in `local` with a read-only
   hook.
 - [ADR-0018: Canonical Lockfile and Environment-Resolved Optics Checkout](../adr/0018-canonical-lockfile-and-environment-resolved-optics.md)
   — superseded experiment and lessons learned.

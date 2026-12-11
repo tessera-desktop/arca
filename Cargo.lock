@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "arca"
-version = "0.2.19"
+version = "0.2.20"
 dependencies = [
  "arca-engine",
  "arca-ui",
@@ -29,7 +29,7 @@ dependencies = [
 
 [[package]]
 name = "arca-engine"
-version = "0.2.19"
+version = "0.2.20"
 dependencies = [
  "arca-xdg",
  "image",
@@ -41,7 +41,7 @@ dependencies = [
 
 [[package]]
 name = "arca-tests"
-version = "0.2.19"
+version = "0.2.20"
 dependencies = [
  "arca-engine",
  "arca-ui",
@@ -56,15 +56,13 @@ dependencies = [
 
 [[package]]
 name = "arca-ui"
-version = "0.2.19"
+version = "0.2.20"
 dependencies = [
  "arca-engine",
  "arca-xdg",
  "log",
  "optics-app",
- "optics-gfx-sys",
  "optics-ui",
- "optics-ui-sys",
  "optics-window",
  "roxmltree",
  "svgtypes",
@@ -72,7 +70,7 @@ dependencies = [
 
 [[package]]
 name = "arca-xdg"
-version = "0.2.19"
+version = "0.2.20"
 
 [[package]]
 name = "arrayvec"
@@ -327,8 +325,8 @@ dependencies = [
 
 [[package]]
 name = "optics-app"
-version = "0.0.93"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.93#bf099eddd7842cb675b15c724573f06c6ca70567"
+version = "0.0.106"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.106#96de8231caafdabf98c2354a0243f7db5e79fb1b"
 dependencies = [
  "optics-app-sys",
  "optics-build",
@@ -339,8 +337,8 @@ dependencies = [
 
 [[package]]
 name = "optics-app-sys"
-version = "0.0.93"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.93#bf099eddd7842cb675b15c724573f06c6ca70567"
+version = "0.0.106"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.106#96de8231caafdabf98c2354a0243f7db5e79fb1b"
 dependencies = [
  "optics-build",
  "optics-gfx-sys",
@@ -350,8 +348,8 @@ dependencies = [
 
 [[package]]
 name = "optics-build"
-version = "0.0.93"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.93#bf099eddd7842cb675b15c724573f06c6ca70567"
+version = "0.0.106"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.106#96de8231caafdabf98c2354a0243f7db5e79fb1b"
 dependencies = [
  "bindgen",
  "pkg-config",
@@ -359,8 +357,8 @@ dependencies = [
 
 [[package]]
 name = "optics-gfx"
-version = "0.0.93"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.93#bf099eddd7842cb675b15c724573f06c6ca70567"
+version = "0.0.106"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.106#96de8231caafdabf98c2354a0243f7db5e79fb1b"
 dependencies = [
  "optics-build",
  "optics-gfx-sys",
@@ -368,16 +366,16 @@ dependencies = [
 
 [[package]]
 name = "optics-gfx-sys"
-version = "0.0.93"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.93#bf099eddd7842cb675b15c724573f06c6ca70567"
+version = "0.0.106"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.106#96de8231caafdabf98c2354a0243f7db5e79fb1b"
 dependencies = [
  "optics-build",
 ]
 
 [[package]]
 name = "optics-ui"
-version = "0.0.93"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.93#bf099eddd7842cb675b15c724573f06c6ca70567"
+version = "0.0.106"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.106#96de8231caafdabf98c2354a0243f7db5e79fb1b"
 dependencies = [
  "optics-build",
  "optics-gfx",
@@ -386,8 +384,8 @@ dependencies = [
 
 [[package]]
 name = "optics-ui-sys"
-version = "0.0.93"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.93#bf099eddd7842cb675b15c724573f06c6ca70567"
+version = "0.0.106"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.106#96de8231caafdabf98c2354a0243f7db5e79fb1b"
 dependencies = [
  "optics-build",
  "optics-gfx-sys",
@@ -395,8 +393,8 @@ dependencies = [
 
 [[package]]
 name = "optics-window"
-version = "0.0.93"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.93#bf099eddd7842cb675b15c724573f06c6ca70567"
+version = "0.0.106"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.106#96de8231caafdabf98c2354a0243f7db5e79fb1b"
 dependencies = [
  "optics-build",
  "optics-window-sys",
@@ -404,8 +402,8 @@ dependencies = [
 
 [[package]]
 name = "optics-window-sys"
-version = "0.0.93"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.93#bf099eddd7842cb675b15c724573f06c6ca70567"
+version = "0.0.106"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.106#96de8231caafdabf98c2354a0243f7db5e79fb1b"
 dependencies = [
  "optics-build",
  "optics-gfx-sys",
@@ -618,7 +616,7 @@ dependencies = [
 
 [[package]]
 name = "test-support"
-version = "0.2.19"
+version = "0.2.20"
 
 [[package]]
 name = "unicode-ident"

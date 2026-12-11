@@ -3,13 +3,14 @@
 use arca_engine::{AppState, Preview, PreviewKind};
 use optics_ui::motion::{Spring, SpringParams};
 use optics_ui::{
-    Align, Band, CornerRadii, Frame, Input, LabelOpts, LayoutOpts, PlaceMode, PlaceOpts, Rect,
+    Align, Band, BorderEdges, CornerRadii, Frame, Input, Insets, LayoutOpts, PlaceMode, PlaceOpts,
+    Rect,
 };
 
 use crate::icons::{AssetId, IconSet, ids};
 use crate::theme::{self, Tones};
 
-const PREVIEW_SPRING: SpringParams = SpringParams::new(320.0, 1.0);
+const PREVIEW_SPRING: SpringParams = SpringParams::critically_damped(320.0);
 
 pub(crate) struct PreviewOverlay {
     pub(crate) data: Option<Preview>,
@@ -78,7 +79,7 @@ impl PreviewOverlay {
 
     fn advance(&mut self, input: &Input, reduced_motion: bool) {
         let target = if self.target_open { 1.0 } else { 0.0 };
-        let dt = input.as_raw().dt_seconds;
+        let dt = input.dt();
         self.spring
             .advance_substep(target, PREVIEW_SPRING, dt, 1.0 / 120.0, reduced_motion);
         if self.spring.settled(target, 0.002, 0.02) {
@@ -95,7 +96,7 @@ impl PreviewOverlay {
 
 pub(crate) fn frame_reduced_motion(frame: &mut Frame) -> bool {
     // SAFETY: the frame is live inside the build callback.
-    unsafe { optics_ui_sys::optics_ui_reduced_motion(frame.as_raw()) }
+    unsafe { optics_ui::sys::optics_ui_reduced_motion(frame.as_raw()) }
 }
 
 pub(crate) fn build_preview(
@@ -125,17 +126,17 @@ pub(crate) fn build_preview(
         preview.registered = true;
     }
 
-    let display = input.as_raw().display_size;
+    let (display_w, display_h) = input.display_size();
     let ease = preview.progress;
-    let final_width = (display.x * 0.64).clamp(520.0, 780.0);
-    let final_height = (display.y * 0.76).clamp(400.0, 640.0);
+    let final_width = (display_w * 0.64).clamp(520.0, 780.0);
+    let final_height = (display_h * 0.76).clamp(400.0, 640.0);
     let scale = 0.94 + 0.06 * ease;
     let width = final_width * scale;
     let height = final_height * scale;
-    let x = (display.x - width) * 0.5;
-    let y = (display.y - height) * 0.5 + (1.0 - ease) * 28.0;
+    let x = (display_w - width) * 0.5;
+    let y = (display_h - height) * 0.5 + (1.0 - ease) * 28.0;
 
-    let scrim_alpha = tones.scrim.components().3;
+    let scrim_alpha = tones.scrim.a();
     frame.place(
         "preview-backdrop",
         &PlaceOpts {
@@ -144,8 +145,8 @@ pub(crate) fn build_preview(
             rect: Rect {
                 x: 0.0,
                 y: 0.0,
-                w: display.x,
-                h: display.y,
+                w: display_w,
+                h: display_h,
             },
             layout: LayoutOpts {
                 bg: tones
@@ -174,8 +175,6 @@ pub(crate) fn build_preview(
                 gap: 0.0,
                 cross: Align::Stretch,
                 bg: tones.elevated,
-                border: frame.theme().border(),
-                border_width: 1.0,
                 corner_radii: CornerRadii::uniform(18.0),
                 shadow: tones.modal_shadow,
                 min_width: width,
@@ -187,18 +186,13 @@ pub(crate) fn build_preview(
         |frame| {
             let prev_opacity = frame.opacity();
             frame.set_opacity(ease);
-            frame.size_next(width, height);
             frame
                 .column()
-                .with_opts(&LayoutOpts {
-                    width,
-                    height,
-                    cross: Align::Stretch,
-                    ..Default::default()
-                })
+                .width(width)
+                .height(height)
+                .cross(Align::Stretch)
                 .show(|frame| {
                     build_header(preview, frame, icons, tones, &data);
-                    frame.flex(1.0);
                     build_body(thumbs, frame, icons, tones, &data, width, height - 132.0);
                     build_footer(frame, tones, &data);
                 });
@@ -225,33 +219,22 @@ fn build_header(
     tones: &Tones,
     data: &Preview,
 ) {
-    frame.size_next(0.0, 76.0);
     frame
         .row()
-        .with_opts(&LayoutOpts {
-            height: 76.0,
-            gap: 12.0,
-            padding: optics_ui::Insets::all(16.0),
-            cross: Align::Center,
-            bg: tones.card,
-            border: tones.divider,
-            border_width: 1.0,
-            border_edges: optics_ui::BorderEdges::BOTTOM,
-            ..Default::default()
-        })
+        .height(76.0)
+        .gap(12.0)
+        .padding(Insets::all(16.0))
+        .cross(Align::Center)
+        .bg(tones.card)
+        .border(tones.divider)
+        .border_width(1.0)
+        .border_edges(BorderEdges::BOTTOM)
         .show(|frame| {
             icons.icon(frame, preview_icon(data.kind), 30.0);
-            frame.flex(1.0);
-            frame
-                .column()
-                .with_opts(&LayoutOpts {
-                    gap: 3.0,
-                    ..Default::default()
-                })
-                .show(|frame| {
-                    frame.heading(&data.title, 3);
-                    theme::label_colored_sized_ellipsis(frame, &data.subtitle, 12.0, tones.muted);
-                });
+            frame.column().flex(1.0).gap(3.0).show(|frame| {
+                frame.heading(&data.title, 3);
+                theme::label_colored_sized_ellipsis(frame, &data.subtitle, 12.0, tones.muted);
+            });
             if icons.button(frame, ids::X, 32.0) {
                 preview.close();
             }
@@ -268,62 +251,44 @@ fn build_body(
     height: f32,
 ) {
     let facts_width = 190.0;
-    frame.size_next(width, height);
     frame
         .row()
-        .with_opts(&LayoutOpts {
-            width,
-            height,
-            cross: Align::Stretch,
-            bg: tones.elevated,
-            ..Default::default()
-        })
+        .flex(1.0)
+        .width(width)
+        .height(height)
+        .cross(Align::Stretch)
+        .bg(tones.elevated)
         .show(|frame| {
-            frame.flex(1.0);
             frame
                 .column()
-                .with_opts(&LayoutOpts {
-                    flex: 1.0,
-                    gap: 12.0,
-                    padding: optics_ui::Insets::all(18.0),
-                    cross: Align::Stretch,
-                    bg: tones.preview_well,
-                    ..Default::default()
-                })
+                .flex(1.0)
+                .gap(12.0)
+                .padding(Insets::all(18.0))
+                .cross(Align::Stretch)
+                .bg(tones.preview_well)
                 .show(|frame| {
                     if let Some(text) = &data.text {
-                        frame.flex(1.0);
-                        frame.scroll("preview-text", |frame| {
+                        frame.scroll_area("preview-text").flex(1.0).show(|frame| {
                             frame
                                 .column()
-                                .with_opts(&LayoutOpts {
-                                    padding: optics_ui::Insets::all(10.0),
-                                    cross: Align::Stretch,
-                                    ..Default::default()
-                                })
+                                .padding(Insets::all(10.0))
+                                .cross(Align::Stretch)
                                 .show(|frame| {
-                                    frame.label_with(
-                                        text,
-                                        &LabelOpts {
-                                            size: 13.0,
-                                            wrap: true,
-                                            max_width: width - facts_width - 72.0,
-                                            ..Default::default()
-                                        },
-                                    )
+                                    frame
+                                        .text(text)
+                                        .size(13.0)
+                                        .wrap(true)
+                                        .max_width(width - facts_width - 72.0)
+                                        .show();
                                 });
                         });
                     } else {
-                        frame.flex(1.0);
                         frame
                             .column()
-                            .with_opts(&LayoutOpts {
-                                flex: 1.0,
-                                gap: 16.0,
-                                padding: optics_ui::Insets::all(28.0),
-                                cross: Align::Center,
-                                ..Default::default()
-                            })
+                            .flex(1.0)
+                            .gap(16.0)
+                            .padding(Insets::all(28.0))
+                            .cross(Align::Center)
                             .show(|frame| {
                                 // Album cover / the picture itself when the
                                 // thumbnail store has it decoded; the kind
@@ -333,24 +298,17 @@ fn build_body(
                                         .then(|| thumbs.image_for(&data.path))
                                         .flatten();
                                 match art {
-                                    Some(image) => {
+                                    Some(art) => {
                                         let max_w = (width - facts_width - 72.0).max(120.0);
                                         let max_h = (height - 56.0).max(120.0);
-                                        // SAFETY: the frame is live; the store
-                                        // owns the image.
-                                        let (w, h) = unsafe {
-                                            (
-                                                optics_gfx_sys::optics_gfx_image_width(image),
-                                                optics_gfx_sys::optics_gfx_image_height(image),
-                                            )
-                                        };
-                                        let scale = (max_w / w.max(1) as f32)
-                                            .min(max_h / h.max(1) as f32)
+                                        let scale = (max_w / art.width.max(1) as f32)
+                                            .min(max_h / art.height.max(1) as f32)
                                             .min(2.0);
-                                        let (dw, dh) = (w as f32 * scale, h as f32 * scale);
-                                        frame.size_next(dw, dh);
-                                        // SAFETY: as above.
-                                        unsafe { frame.image(image, dw, dh) };
+                                        let (dw, dh) =
+                                            (art.width as f32 * scale, art.height as f32 * scale);
+                                        // SAFETY: the frame is live; the store owns the image
+                                        // for the duration of the frame.
+                                        unsafe { frame.image(art.raw.cast(), dw, dh) };
                                     }
                                     None => icons.icon(frame, preview_icon(data.kind), 92.0),
                                 }
@@ -359,63 +317,50 @@ fn build_body(
                     }
                 });
 
-            frame.size_next(facts_width, height);
             frame
                 .column()
-                .with_opts(&LayoutOpts {
-                    width: facts_width,
-                    height,
-                    gap: 14.0,
-                    padding: optics_ui::Insets::all(18.0),
-                    cross: Align::Stretch,
-                    bg: tones.card,
-                    ..Default::default()
-                })
+                .width(facts_width)
+                .height(height)
+                .gap(14.0)
+                .padding(Insets::all(18.0))
+                .cross(Align::Stretch)
+                .bg(tones.card)
                 .show(|frame| {
                     theme::label_colored_sized(frame, "DETAILS", 11.0, tones.muted);
                     for (label, value) in &data.facts {
-                        frame
-                            .column()
-                            .with_opts(&LayoutOpts {
-                                gap: 2.0,
-                                cross: Align::Stretch,
-                                ..Default::default()
-                            })
-                            .show(|frame| {
-                                theme::label_colored_sized(frame, label, 11.0, tones.muted);
-                                frame.label_with(
-                                    value,
-                                    &LabelOpts {
-                                        size: 13.0,
-                                        wrap: true,
-                                        max_width: facts_width - 36.0,
-                                        ..Default::default()
-                                    },
-                                );
-                            });
+                        frame.column().gap(2.0).cross(Align::Stretch).show(|frame| {
+                            theme::label_colored_sized(frame, label, 11.0, tones.muted);
+                            frame
+                                .text(value)
+                                .size(13.0)
+                                .wrap(true)
+                                .max_width(facts_width - 36.0)
+                                .show();
+                        });
                     }
                 });
         });
 }
 
 fn build_footer(frame: &mut Frame, tones: &Tones, data: &Preview) {
-    frame.size_next(0.0, 52.0);
     frame
         .row()
-        .with_opts(&LayoutOpts {
-            height: 52.0,
-            gap: 12.0,
-            padding: optics_ui::Insets::xy(16.0, 12.0),
-            cross: Align::Center,
-            bg: tones.card,
-            border: tones.divider,
-            border_width: 1.0,
-            border_edges: optics_ui::BorderEdges::TOP,
-            ..Default::default()
-        })
+        .height(52.0)
+        .gap(12.0)
+        .padding(Insets::xy(16.0, 12.0))
+        .cross(Align::Center)
+        .bg(tones.card)
+        .border(tones.divider)
+        .border_width(1.0)
+        .border_edges(BorderEdges::TOP)
         .show(|frame| {
-            frame.flex(1.0);
-            theme::label_colored_sized_ellipsis(frame, &data.path, 11.0, tones.muted);
+            frame
+                .text(&data.path)
+                .flex(1.0)
+                .size(11.0)
+                .color(tones.muted)
+                .ellipsis()
+                .show();
             theme::label_colored_sized(frame, "SPACE  Close preview", 11.0, tones.muted);
         });
 }
@@ -450,15 +395,15 @@ mod tests {
 
         app.state.move_selection(1);
         let mut space = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
-        space.push_key(' ' as i32, true, false);
+        space.push_key(optics_ui::key::char(' '), true, false);
         frame(&mut app, &mut ui, &space);
 
-        // Under reduced motion, optics-motion resolves to 1.0 in a single step.
+        // Under reduced motion, the spring resolves to 1.0 in a single step.
         assert_eq!(app.preview.progress, 1.0);
 
         // Close preview
         let mut close_space = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
-        close_space.push_key(' ' as i32, true, false);
+        close_space.push_key(optics_ui::key::char(' '), true, false);
         frame(&mut app, &mut ui, &close_space);
 
         // Under reduced motion, closing resolves to 0.0 in a single step.

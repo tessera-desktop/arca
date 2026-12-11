@@ -7,7 +7,7 @@ How to build, test, and run Arca for development.
 | Requirement | Notes |
 |-------------|-------|
 | Rust toolchain | `rustc` and `cargo`, edition 2024 workspace (1.88+) |
-| Optics stack | Sibling `../optics` checkout for cross-repository development or installed native libraries for the canonical build. `Cargo.toml` enables Optics's `static` feature by default so canonical and release builds embed `liboptics_*.a`; `arca-dev` copies `.cargo/optics-local.toml` to `.cargo/config.toml` to patch Optics crates to `../optics/crates/*` and set `[env] OPTICS_SOURCE_DIR`, `OPTICS_BUILD_DIR`, and `OPTICS_DYNAMIC = "1"` for fast shared-library iteration |
+| Optics stack | Sibling `../optics` checkout for cross-repository development or installed native libraries for the canonical build. `Cargo.toml` enables Optics's `static` feature by default so canonical and release builds embed `liboptics_*.a`; `arca-local` copies `.cargo/optics-local.toml` to `.cargo/config.toml` to patch Optics crates to `../optics/crates/*` and set `[env] OPTICS_SOURCE_DIR`, `OPTICS_BUILD_DIR`, and `OPTICS_DYNAMIC = "1"` for fast shared-library iteration |
 | Meson and a C23 compiler | Required to build the native Optics libraries (`optics-app`, `optics-gfx`, `optics-ui`, `optics-window`); Optics needs `#embed` support (GCC >= 15, Clang >= 19) |
 | Vulkan 1.3 runtime and loader | `optics-gfx` is Vulkan-first; requires a Vulkan-capable GPU driver |
 | Wayland compositor | Runtime environment (`optics-window` creates Wayland xdg-shell surfaces) |
@@ -18,11 +18,11 @@ How to build, test, and run Arca for development.
 | Role / Task | Workflow | Why |
 |-------------|----------|-----|
 | **Contributing to Arca only** | [Canonical workflow](#canonical-workflow-contributor) | You do not modify Optics. The tagged Optics release bindings and system-installed native libraries are all you need. No sibling checkout or Cargo patch. |
-| **Developing Arca and Optics together** | [Local workflow](#local-workflow-dual-maintainer) | You patch Optics crates and native discovery to a live sibling `../optics` checkout inside a linked `arca-dev` worktree so Rust and C stay co-versioned; the primary `main` worktree owns the canonical `Cargo.lock`. |
+| **Developing Arca and Optics together** | [Local workflow](#local-workflow-dual-maintainer) | You patch Optics crates and native discovery to a live sibling `../optics` checkout inside a linked `arca-local` worktree so Rust and C stay co-versioned; the primary `main` worktree owns the canonical `Cargo.lock`. |
 
 ### How the Two Roles Differ
 
-Arca isolates local Optics overrides in a linked `dev` worktree so canonical
+Arca isolates local Optics overrides in a linked `local` worktree so canonical
 builds and live cross-repository iteration coexist cleanly:
 
 | Concern | Canonical workflow | Local workflow |
@@ -67,7 +67,7 @@ Use this workflow when modifying Optics and Arca concurrently.
 Run this once from the primary `arca` repository:
 
 ```bash
-git worktree add -b dev ../arca-dev main
+git worktree add -b local ../arca-local main
 ```
 
 The expected sibling layout is:
@@ -75,7 +75,7 @@ The expected sibling layout is:
 ```text
 projects/
 ├── arca/
-├── arca-dev/
+├── arca-local/
 └── optics/
 ```
 
@@ -85,7 +85,7 @@ Enter the development worktree, copy the local environment configuration, and
 configure repository hooks:
 
 ```bash
-cd ../arca-dev
+cd ../arca-local
 cp .cargo/optics-local.toml .cargo/config.toml
 git config core.hooksPath .githooks
 ```
@@ -112,7 +112,7 @@ meson compile -C ../optics/build
 ### 4. Daily Development Loop
 
 ```bash
-cd ../arca-dev
+cd ../arca-local
 
 # Rebuild native libraries after changing Optics C code:
 meson compile -C ../optics/build
@@ -126,14 +126,14 @@ cargo run --bin arca
 ```
 
 The root `Cargo.toml` enables Optics's `static` feature by default, while
-`arca-dev`'s `.cargo/config.toml` sets `[env] OPTICS_DYNAMIC = "1"` so daily
+`arca-local`'s `.cargo/config.toml` sets `[env] OPTICS_DYNAMIC = "1"` so daily
 builds load `liboptics_*.so` from `../optics/build` through the relayed
 `-Wl,-rpath` — never set `LD_LIBRARY_PATH` manually. Pass `OPTICS_DYNAMIC=0` in
 the shell to exercise the production static link on demand;
 `scripts/check-optics-link.sh <binary>` reports which mode was used.
 
 For full instructions on committing, synchronizing, and promoting Optics
-releases, see [Local Optics Development](optics-local-development.md).
+releases, see [Local Worktree](local-worktree.md).
 
 ---
 
@@ -162,14 +162,14 @@ cargo test -p arca-ui
 
 | Symptom | Cause | Solution |
 |---------|-------|----------|
-| `pkg-config` cannot find `optics-app`, `optics-window`, `optics-ui`, or `optics-gfx`, or reports a version mismatch | Optics C libraries not installed, or local `Cargo.lock` still points at an older Optics version than `../optics` | In local mode, build `../optics/build` with Meson, keep `.cargo/optics-local.toml` copied to `.cargo/config.toml`, and run `cargo update -p optics-app -p optics-window -p optics-ui -p optics-ui-sys -p optics-gfx-sys -p optics-motion` after `../optics` bumps its version. In canonical mode, install matching Optics packages. |
-| `pre-commit` refuses `Cargo.lock` | `Cargo.lock` was staged in patched `arca-dev` mode, or canonical `Cargo.lock` is out of date in `main` | In `arca-dev`, run `git restore --staged -- Cargo.lock`. In `main`, run `cargo check --workspace` and stage the regenerated canonical `Cargo.lock`. |
+| `pkg-config` cannot find `optics-app`, `optics-window`, `optics-ui`, or `optics-gfx`, or reports a version mismatch | Optics C libraries not installed, or local `Cargo.lock` still points at an older Optics version than `../optics` | In local mode, build `../optics/build` with Meson, keep `.cargo/optics-local.toml` copied to `.cargo/config.toml`, and run `cargo update -p optics-app -p optics-window -p optics-ui` after `../optics` bumps its version. In canonical mode, install matching Optics packages. |
+| `pre-commit` refuses `Cargo.lock` | `Cargo.lock` was staged in patched `arca-local` mode, or canonical `Cargo.lock` is out of date in `main` | In `arca-local`, run `git restore --staged -- Cargo.lock`. In `main`, run `cargo check --workspace` and stage the regenerated canonical `Cargo.lock`. |
 | Wayland surface creation fails | No active Wayland compositor | Run within a Wayland session (e.g. Aegis, Sway, Hyprland, or GNOME Wayland). |
 | Vulkan device initialization fails | Missing GPU drivers or loader | Ensure Vulkan ICD loader and drivers (Mesa / proprietary) are installed and `vulkaninfo` succeeds. |
 
 ## See Also
 
-- [Local Optics Development](optics-local-development.md) — Detailed
+- [Local Worktree](local-worktree.md) — Detailed
   worktree lifecycle, commit protection, and release promotion.
 - [Optics Migration](optics-migration.md) — Architecture history and workspace
   structure.

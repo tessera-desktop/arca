@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.2.20] - 2026-12-11
+
+### Added
+- **MIT `LICENSE` and workspace package metadata.** Added root `LICENSE` (MIT) and workspace-level `license` / `repository` metadata across all shipped crates, plus complete AppStream developer, content-rating, and release metadata in `assets/org.tessera.Arca.metainfo.xml`.
+- **Live-region status announcements (Optics ADR-0191).** `UiApp` forwards non-empty status changes to Optics' accessibility live-region announcement channel.
+
+### Changed
+- **Optics `v0.0.106` (ADR-0032).** Synchronized workspace dependencies and CI (`OPTICS_TAG`) with Optics `v0.0.106`, dropped direct `optics-ui-sys` and `optics-gfx-sys` Cargo dependencies, and refactored `arca-ui` and integration tests to the new idiomatic safe Rust surface with no deprecated APIs or shims:
+  - **Typed vector icons and popup menus (ADR-0203 / ADR-0204).** SVG decoding builds safe `optics_ui::{VectorIcon, IconPath}` directly and registers typed `IconId` handles via `Ui::register_icon(&icon)`; context menus use `PopupMenu::new(id).show(...)` instead of the removed `patterns::popup_menu`.
+  - **Widget identity, borderless theme tokens, and fluent builders.** Replaced `"##"` virtualization spacer labels with `Frame::spacer(...)`, dropped redundant `"##"` prefixes on explicit box/field ids, simplified grid cards to single `column().id_label(...)` pressables, moved `branded_theme` to borderless `border_width(0.0)` with explicit `success`, `warning`, and `overlay_shadow` tokens, adopted `FlexBuilder::{align, style}` and `Frame::{text, field, action, scroll_area}`, and unified the toolbar location/filter fields onto `TextEditBuilder::leading(...)`.
+  - **Safe `Input`, `Frame` scrolling, `KeyConvention`, and typed `Ui::stats()`.** Eliminated `input.as_raw()` reads and raw scroll FFI wrappers in favor of safe `Input` getters, `Frame::scroll_offset` / `Frame::scroll_to`, `Frame::key_convention().shortcut_mod()`, `optics_ui::key::char(...)`, `Application::prefers_dark()`, `SpringParams::critically_damped(...)`, and `Ui::stats()` (`overflow`, `duplicate_count`).
+  - **Batched thumbnail uploads.** `ThumbStore::drain_uploads` wraps each frame's upload budget in a `Device::uploads_begin()` batch and caches uploaded dimensions alongside handles instead of querying raw image geometry every frame.
+- **Fail-closed release and documentation gates.** `scripts/optics-release-ref.sh` now validates every Optics dependency in `Cargo.toml` without a hardcoded crate count and is invoked directly by CI; `scripts/check-docs.py keys` now parses the `KEY_* if shortcut` table fail-closed and checks bidirectional parity against `docs/reference/keyboard-shortcuts.md`.
+
+### Fixed
+- **Desktop entry, AppStream, and shortcut reference parity.** Removed the conflicting `Utility` main category from `assets/*.desktop` (`desktop-file-validate` passes with zero hints), updated repository URLs in `assets/org.tessera.Arca.metainfo.xml` and packaging guides, fixed broken `local-worktree.md` ADR links, and removed the phantom `Ctrl+N` shortcut entry from `docs/reference/keyboard-shortcuts.md`.
+- **Optics `v0.0.96` (ADR-0031).** Adopted the `v0.0.94`–`v0.0.96` contracts with no compatibility shims:
+  - **Runtime DevTools replace the inspector.** Both windows configure `Config::devtools(DevtoolsMode::Env)`, so `OPTICS_DEVTOOLS=1` arms the shell-owned `Ctrl+Shift+I` / `Cmd+Option+I` shortcut and `OPTICS_DEVTOOLS=open` starts the drawer open. The private `ARCA_INSPECTOR` variable and `Config::inspector()` are gone, and release binaries carry no DevTools code, overlays, or key bindings. New guide: [How to Inspect the UI with DevTools](docs/how-to/inspect-the-ui.md).
+  - **Chooser popups are the `ComboBox` pattern.** Retired `ChooserState::filter_menu_open`, `ChooserState::choice_menus_open`, `CHOOSER_FILTER_DROPDOWN`, `build_filter_popover`, and the mirrored `place`/`place_close` bookkeeping for the filter dropdown and per-`Choice` option menus; dropdowns now get keyboard navigation, transient dismissal, and `Esc` delegation from the toolkit.
+  - **Sidebar divider.** `split_handle_v` became `split_handle` with `SplitOpts::stacked`; the handle has a real press target, drags relative to the press, and resizes from the keyboard.
+  - **Trees and grids.** Headless pattern coverage keys `TreeItem` rows by stable id, names the `TreeView`, and moves focus to the selection, matching the WAI-ARIA tree pattern and the keyboard-navigable datagrid.
+- **Append-only thumbnail uploads (Optics `v0.0.95`, ADR-0193).** `ThumbStore` creates each thumbnail image as `OPTICS_GFX_IMAGE_USAGE_APPEND_ONLY` and writes it exactly once, so snapshots share the live backing image instead of paying a whole-image copy-on-write on the first region update.
+- **Stale `optics-motion` references removed** from the READMEs, subsystem and architecture notes, the migration guide, and both `build.rs` headers: the motion vocabulary has lived inside `optics-ui` (`optics_ui::motion`) since Optics `v0.0.79`.
+
+---
+
 ## [0.2.19] - 2026-11-29
 
 ### Added

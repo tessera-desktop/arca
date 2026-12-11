@@ -34,6 +34,14 @@
     <category>FileManager</category>
     <category>Utility</category>
   </categories>
-  <url type="homepage">https://github.com/aegis-shell/arca</url>
-  <url type="bugtracker">https://github.com/aegis-shell/arca/issues</url>
+  <url type="homepage">https://github.com/atrium-desktop/arca</url>
+  <url type="bugtracker">https://github.com/atrium-desktop/arca/issues</url>
+  <developer id="org.tessera">
+    <name>Ming Li</name>
+  </developer>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.2.20" date="2026-12-11" />
+    <release version="0.2.19" date="2026-11-29" />
+  </releases>
 </component>

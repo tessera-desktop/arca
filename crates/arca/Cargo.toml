@@ -3,6 +3,8 @@ name = "arca"
 description = "Arca — a fast file manager for Wayland, built on the optics stack"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]

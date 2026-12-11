@@ -14,7 +14,7 @@ negative_knowledge: true
 - Date: 2026-11-27
 - Deciders: Arca Architecture Working Group
 - Supersedes: [ADR-0018](0018-canonical-lockfile-and-environment-resolved-optics.md)
-- References: [Local Optics Development](../dev/optics-local-development.md), [Setup](../dev/setup.md)
+- References: [Local Worktree](../dev/local-worktree.md), [Setup](../dev/setup.md)
 
 ---
 

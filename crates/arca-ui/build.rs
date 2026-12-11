@@ -25,22 +25,22 @@
 //!
 //! Arca's workspace manifest enables the `static` feature by default so
 //! canonical and release builds embed `liboptics_*.a` without extra flags,
-//! while linked `dev` worktrees set `OPTICS_DYNAMIC=1` in `.cargo/config.toml`
+//! while linked `local` worktrees set `OPTICS_DYNAMIC=1` in `.cargo/config.toml`
 //! for fast shared-library iteration; see
 //! docs/adr/0014-optics-link-mode-and-static-release.md and
 //! docs/adr/0016-default-static-optics-manifest-and-dev-dynamic-override.md.
 //! Release artifacts are verified with
 //! `scripts/check-optics-link.sh --expect static`.
 //!
-//! Optics v0.0.90 publishes one crate per semantic module with a matching
-//! `links` key (Optics ADR-0169 / ADR-0170). `optics-app` covers the UI host
-//! seam and its window/ui/gfx dependencies; the narrower `optics-window` and
-//! `optics-ui` entries keep the platform and widget layers visible at the call
-//! sites that use them.
+//! Optics publishes one crate per semantic module with a matching `links` key
+//! (Optics ADR-0169 / ADR-0170). `optics-app` covers the UI host seam and its
+//! window/ui/gfx dependencies; the narrower `optics-window` and `optics-ui`
+//! entries keep the platform and widget layers visible at the call sites that
+//! use them.
 //!
-//! `optics-motion` needs no entry here: Optics implements it as pure Safe
-//! Rust, so there is no `liboptics_motion.so` and no `-sys` links metadata
-//! (Optics ADR-0158).
+//! The motion vocabulary (`optics_ui::motion`, Optics ADR-0177) is pure Safe
+//! Rust inside `optics-ui`, so it carries no `links` metadata and contributes
+//! no rpath of its own.
 
 use std::env;
 

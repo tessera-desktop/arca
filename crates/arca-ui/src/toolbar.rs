@@ -1,7 +1,9 @@
 //! Primary command bar: navigation, location/search and view controls.
 
 use arca_engine::ViewMode;
-use optics_ui::{Align, Frame, LayoutOpts, Rect, SegmentedControl, SegmentedItem, TextEditOpts};
+use optics_ui::{
+    Align, BorderEdges, Color, Frame, Insets, Rect, SegmentedControl, SegmentedItem, Style,
+};
 
 use crate::app::{FocusTarget, UiApp, focus_any};
 use crate::icons::ids;
@@ -9,20 +11,16 @@ use crate::theme::Tones;
 
 pub(crate) fn build_toolbar(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
     let icons = app.icons;
-    frame.size_next(0.0, 48.0);
     frame
         .row()
-        .with_opts(&LayoutOpts {
-            height: 48.0,
-            gap: 6.0,
-            padding: optics_ui::Insets::xy(10.0, 6.0),
-            cross: Align::Center,
-            bg: tones.toolbar,
-            border: tones.divider,
-            border_width: 1.0,
-            border_edges: optics_ui::BorderEdges::BOTTOM,
-            ..Default::default()
-        })
+        .height(48.0)
+        .gap(6.0)
+        .padding(Insets::xy(10.0, 6.0))
+        .cross(Align::Center)
+        .bg(tones.toolbar)
+        .border(tones.divider)
+        .border_width(1.0)
+        .border_edges(BorderEdges::BOTTOM)
         .show(|frame| {
             if icons.button(frame, ids::ArrowLeft, 30.0) {
                 app.go_back();
@@ -37,7 +35,6 @@ pub(crate) fn build_toolbar(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
                 app.state.refresh();
             }
 
-            frame.size_next(4.0, 0.0);
             frame.spacer(4.0);
 
             let cwd = app.state.cwd().to_string();
@@ -49,36 +46,34 @@ pub(crate) fn build_toolbar(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
                 app.location.set(&cwd);
             }
 
-            let input_style = optics_ui::Style::new()
+            let input_style = Style::new()
                 .with_bg(tones.input_bg)
-                .with_border(optics_ui::Color::TRANSPARENT)
+                .with_border(Color::TRANSPARENT)
                 .with_border_width(1.0)
                 .with_corner_radius(8.0)
                 .with_padding(10.0);
 
-            icons.icon(frame, ids::Folder, 16.0);
-            frame.flex(1.0);
-            frame.size_next(0.0, 32.0);
-            frame.push_style(input_style);
-            let loc_resp = frame.textedit(
-                "##location",
-                &mut app.location,
-                &TextEditOpts {
-                    accept_tab: true,
-                    select_all_on_focus: true,
-                    submit_on_enter: true,
-                    ..Default::default()
-                },
-            );
+            let loc_resp = frame
+                .field("location", &mut app.location)
+                .flex(1.0)
+                .height(32.0)
+                .style(input_style)
+                .leading(icons.id(ids::Folder), 16.0)
+                .accept_tab(true)
+                .select_all_on_focus(true)
+                .submit_on_enter(true)
+                // A long path shows its end (the current folder) while
+                // the field is not being edited.
+                .rest_at_end(true)
+                .show();
             app.location_focused = loc_resp.focused;
             app.location_focused_now = loc_resp.focused;
             if app.pending_focus == Some(FocusTarget::Location) {
-                frame.textedit_set_selection("##location", 0, u32::MAX);
-                if focus_any(frame, &["##location"]) {
+                frame.textedit_set_selection("location", 0, u32::MAX);
+                if focus_any(frame, &["location"]) {
                     app.pending_focus = None;
                 }
             }
-            frame.pop_style();
             if loc_resp.changed {
                 app.location_completion = None;
             }
@@ -88,34 +83,25 @@ pub(crate) fn build_toolbar(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
                 app.complete_location(frame);
             }
 
-            frame.size_next(6.0, 0.0);
             frame.spacer(6.0);
 
-            icons.icon(frame, ids::Search, 16.0);
-            frame.size_next(180.0, 32.0);
-            frame.push_style(input_style);
-            let changed = frame
-                .textedit(
-                    "##filter",
-                    &mut app.filter,
-                    &TextEditOpts {
-                        placeholder: Some("Search / Filter..."),
-                        ..Default::default()
-                    },
-                )
-                .changed;
-            capture_focus(frame, &mut app.filter_focused_now);
-            if app.pending_focus == Some(FocusTarget::Filter) && focus_any(frame, &["##filter"]) {
+            let filter_resp = frame
+                .field("filter", &mut app.filter)
+                .size(180.0, 32.0)
+                .style(input_style)
+                .leading(icons.id(ids::Search), 16.0)
+                .placeholder("Search / Filter...")
+                .show();
+            app.filter_focused_now = filter_resp.focused;
+            if app.pending_focus == Some(FocusTarget::Filter) && focus_any(frame, &["filter"]) {
                 app.pending_focus = None;
             }
-            frame.pop_style();
-            if changed {
+            if filter_resp.changed {
                 app.state.set_filter(app.filter.as_str().into_owned());
             } else if !app.filter_focused_now && app.filter.as_str() != app.state.filter() {
                 app.filter.set(app.state.filter());
             }
 
-            frame.size_next(8.0, 0.0);
             frame.spacer(8.0);
 
             // Standard SegmentedControl for View Mode
@@ -131,12 +117,10 @@ pub(crate) fn build_toolbar(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
                 SegmentedItem::icon(icons.id(ids::Columns)),
             ];
 
-            let control = SegmentedControl::new("##view-mode-seg")
-                .height(30.0)
+            let control = SegmentedControl::new("view-mode-seg")
                 .min_item_width(32.0)
                 .compact(true);
 
-            frame.push_style(optics_ui::Style::new().with_border_width(0.0));
             if control.show(frame, &items, &mut current_idx) {
                 let new_mode = match current_idx {
                     0 => ViewMode::Grid,
@@ -145,16 +129,13 @@ pub(crate) fn build_toolbar(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
                 };
                 app.state.set_view_mode(new_mode);
             }
-            frame.pop_style();
 
-            frame.size_next(6.0, 0.0);
             frame.spacer(6.0);
 
             if icons.toggle_button(frame, ids::EyeOff, ids::Eye, 30.0, app.state.show_hidden) {
                 app.state.toggle_hidden();
             }
 
-            frame.size_next(4.0, 0.0);
             frame.spacer(4.0);
 
             if icons.button(frame, ids::Settings, 30.0) {
@@ -168,10 +149,6 @@ pub(crate) fn build_toolbar(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
                 app.toggle_settings_menu(anchor);
             }
         });
-}
-
-fn capture_focus(frame: &mut Frame, focused: &mut bool) {
-    *focused = frame.response().focused;
 }
 
 #[cfg(test)]
@@ -319,12 +296,12 @@ mod tests {
             frame(&mut app, &mut ui, &settle);
         }
 
-        // 1. Focus `##location` via Ctrl+L; programmatic focus after build must
+        // 1. Focus `location` via Ctrl+L; programmatic focus after build must
         // request a follow-up frame so the border renders without waiting for
         // key release.
         let mut ctrl_l = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
         ctrl_l.set_mods(optics_ui::mods::CTRL);
-        ctrl_l.push_key('l' as i32, true, false);
+        ctrl_l.push_key(optics_ui::key::char('l'), true, false);
         frame(&mut app, &mut ui, &ctrl_l);
         assert!(
             ui.anim_pending(),
@@ -335,9 +312,9 @@ mod tests {
         }
         assert!(app.location_focused, "location field must be focused");
 
-        // 2. Click `##filter` at (700, 69) to switch focus from `##location` to
-        // `##filter`: the press frame must request a follow-up frame so
-        // `##location` un-highlights immediately even before mouse release.
+        // 2. Click `filter` at (700, 69) to switch focus from `location` to
+        // `filter`: the press frame must request a follow-up frame so
+        // `location` un-highlights immediately even before mouse release.
         let mut click_filter = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
         click_filter.set_cursor(700.0, 69.0);
         click_filter.set_mouse_down(optics_ui::MouseButton::Left, true);
@@ -348,7 +325,7 @@ mod tests {
             "switching focus to filter must request a follow-up frame"
         );
 
-        // Next frame: `##location` builds unfocused (border removed). Capture
+        // Next frame: `location` builds unfocused (border removed). Capture
         // damage BEFORE activating, matching the Wayland host lifecycle.
         ui.frame(&settle, |f| app.build(f, &settle));
         assert!(!app.location_focused, "location field must lose focus");
@@ -376,8 +353,8 @@ mod tests {
         frame(&mut app, &mut ui, &settle);
         assert!(app.filter_focused, "filter field must remain focused");
 
-        // 3. Dismiss `##filter` via Escape: `handle_shortcuts` clears focus
-        // before `build_toolbar`, so `##filter` builds unfocused on the Escape
+        // 3. Dismiss `filter` via Escape: `handle_shortcuts` clears focus
+        // before `build_toolbar`, so `filter` builds unfocused on the Escape
         // frame itself and must emit damage covering its outer focus halo.
         let mut esc = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
         esc.push_key(optics_ui::key::ESCAPE, true, false);

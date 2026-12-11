@@ -34,9 +34,10 @@ fn large_directory_does_not_overflow_frame_arena_in_any_view() {
         app.state.set_view_mode(mode);
         for frame in 0..3 {
             ui.frame(&input, |frame_ref| app.build(frame_ref, &input));
+            let stats = ui.stats();
             assert!(
-                !ui.overflowed(),
-                "{mode:?} overflowed the optics-ui arena on frame {frame}"
+                stats.overflow.is_empty() && stats.duplicate_count == 0,
+                "{mode:?} reported diagnostics on frame {frame}: {stats:?}"
             );
         }
     }
@@ -76,9 +77,10 @@ fn scrolled_large_listing_builds_only_visible_rows() {
         wheel.set_scroll(0.0, -3.0);
         ui.frame(&wheel, |frame| app.build(frame, &wheel));
     }
+    let stats = ui.stats();
     assert!(
-        !ui.overflowed(),
-        "scrolling a 1000-entry list must remain virtualized"
+        stats.overflow.is_empty() && stats.duplicate_count == 0,
+        "scrolling a 1000-entry list must remain virtualized without diagnostics: {stats:?}"
     );
     let _ = std::fs::remove_file(&config);
     let _ = std::fs::remove_dir_all(config.with_extension("cache"));

@@ -162,7 +162,7 @@ pub(crate) fn press(app: &mut UiApp, ui: &mut optics_ui::Ui, key: i32, mods: u32
 pub(crate) fn open_preview(app: &mut UiApp, ui: &mut optics_ui::Ui) {
     app.state.select_visible(1);
     settle(app, ui);
-    press(app, ui, ' ' as i32, 0);
+    press(app, ui, optics_ui::key::char(' '), 0);
     settle_for(app, ui, 10);
     assert!(app.preview.target_open, "preview must open");
     assert!(app.preview.progress > 0.5, "preview must be visible");

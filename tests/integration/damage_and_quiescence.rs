@@ -3,7 +3,7 @@
 
 use arca_engine::AppState;
 use arca_engine::config::{Config, ViewMode};
-use optics_ui::{Align, Frame, Input, LayoutOpts, Rect, SegmentedControl, SegmentedItem};
+use optics_ui::{Align, Frame, Input, Insets, Rect, SegmentedControl, SegmentedItem};
 
 fn run_frame(app: &mut arca_ui::UiApp, ui: &mut optics_ui::Ui, input: &Input) {
     ui.frame(input, |f: &mut Frame| app.build(f, input));
@@ -134,7 +134,7 @@ fn test_quick_look_modal_preview_damage_and_settling() {
     // Select the file and trigger Space to open preview
     app.state.select_visible(0);
     let mut space_input = Input::new((1040.0, 700.0), 1.0 / 60.0);
-    space_input.push_key(' ' as i32, true, false);
+    space_input.push_key(optics_ui::key::char(' '), true, false);
     run_frame(&mut app, &mut ui, &space_input);
 
     // Advance frames during spring opening animation
@@ -340,7 +340,7 @@ fn test_focused_location_caret_reports_only_phase_flips() {
     // Ctrl+L focuses the location field and selects all of its text.
     let mut focus_input = Input::new((1040.0, 700.0), 1.0 / 60.0);
     focus_input.set_mods(optics_ui::mods::CTRL);
-    focus_input.push_key('l' as i32, true, false);
+    focus_input.push_key(optics_ui::key::char('l'), true, false);
     run_frame(&mut app, &mut ui, &focus_input);
     for _ in 0..20 {
         run_frame(&mut app, &mut ui, &settled_input);
@@ -453,22 +453,18 @@ fn test_segmented_control_selection_animates_and_terminates() {
 
     let render_seg = |ui: &mut optics_ui::Ui, idx: &mut usize| {
         ui.frame(&input, |f: &mut Frame| {
-            f.size_next(400.0, 60.0);
             f.row()
-                .with_opts(&LayoutOpts {
-                    width: 400.0,
-                    height: 60.0,
-                    padding: optics_ui::Insets::all(8.0),
-                    cross: Align::Center,
-                    ..Default::default()
-                })
+                .width(400.0)
+                .height(60.0)
+                .padding(Insets::all(8.0))
+                .cross(Align::Center)
                 .show(|f| {
                     let items = [
                         SegmentedItem::text("Grid"),
                         SegmentedItem::text("List"),
                         SegmentedItem::text("Columns"),
                     ];
-                    let control = SegmentedControl::new("##test-seg")
+                    let control = SegmentedControl::new("test-seg")
                         .height(30.0)
                         .min_item_width(32.0)
                         .compact(true);

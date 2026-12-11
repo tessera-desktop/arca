@@ -3,7 +3,6 @@
 //! Provides the complete UI and interaction layer for
 //! `org.freedesktop.impl.portal.FileChooser` requests.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -11,8 +10,10 @@ use arca_engine::chooser::{
     BytePath, Choice, FileChooserMode, FileChooserRequest, FileChooserResponse, FileFilter,
 };
 use arca_engine::state::AppState;
+use optics_ui::patterns::{ComboBox, ComboBoxItem};
 use optics_ui::{
-    Align, Band, CornerRadii, Frame, Input, LayoutOpts, PlaceMode, PlaceOpts, TextBuf, TextEditOpts,
+    Align, Band, BorderEdges, CornerRadii, Frame, Input, Insets, LayoutOpts, MouseButton,
+    PlaceMode, PlaceOpts, Style, TextBuf,
 };
 
 use crate::app::UiApp;
@@ -20,7 +21,6 @@ use crate::icons::ids;
 use crate::theme::{self, Tones};
 
 pub(crate) const CHOOSER_OVERWRITE_MODAL: &str = "chooser-overwrite-modal";
-pub(crate) const CHOOSER_FILTER_DROPDOWN: &str = "chooser-filter-dropdown";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ChooserAcceptAction {
@@ -35,14 +35,11 @@ pub(crate) enum ChooserAcceptAction {
 pub struct ChooserState {
     pub request: FileChooserRequest,
     pub save_name: TextBuf,
-    pub save_name_id: optics_ui_sys::optics_ui_id,
     pub save_name_focused: bool,
     pub save_name_focused_now: bool,
     pub filter_index: usize,
     pub filters: Vec<FileFilter>,
-    pub filter_menu_open: bool,
     pub choices: Vec<(String, String)>,
-    pub choice_menus_open: HashMap<String, bool>,
     pub overwrite_confirm: Option<PathBuf>,
     pub result: Option<FileChooserResponse>,
     pub done: bool,
@@ -105,14 +102,11 @@ impl ChooserState {
         ChooserState {
             request,
             save_name,
-            save_name_id: 0,
             save_name_focused: false,
             save_name_focused_now: false,
             filter_index,
             filters,
-            filter_menu_open: false,
             choices,
-            choice_menus_open: HashMap::new(),
             overwrite_confirm: None,
             result: None,
             done: false,
@@ -258,19 +252,14 @@ pub(crate) fn build_chooser_header(
         });
 
     let mut close_clicked = false;
-    frame.size_next(0.0, 42.0);
     frame
         .row()
-        .with_opts(&LayoutOpts {
-            height: 42.0,
-            padding: optics_ui::Insets::all(6.0),
-            gap: 8.0,
-            cross: Align::Center,
-            bg: tones.tab_bar,
-            ..Default::default()
-        })
+        .height(42.0)
+        .padding(Insets::all(6.0))
+        .gap(8.0)
+        .cross(Align::Center)
+        .bg(tones.tab_bar)
         .show(|frame| {
-            frame.size_next(4.0, 0.0);
             frame.spacer(4.0);
 
             icons.icon(frame, ids::Folder, 18.0);
@@ -288,15 +277,11 @@ pub(crate) fn build_chooser_header(
             chooser.cancel();
         }
         optics_window::window_close();
-    } else {
-        let raw_in = input.as_raw();
-        if raw_in.mouse_pressed[0] {
-            let cursor = raw_in.cursor;
-            let display = raw_in.display_size;
-            if cursor.y >= 0.0 && cursor.y <= 42.0 && cursor.x >= 0.0 && cursor.x < display.x - 34.0
-            {
-                optics_window::window_start_move();
-            }
+    } else if input.mouse_pressed(MouseButton::Left) {
+        let (cx, cy) = input.cursor();
+        let (dw, _) = input.display_size();
+        if (0.0..=42.0).contains(&cy) && cx >= 0.0 && cx < dw - 34.0 {
+            optics_window::window_start_move();
         }
     }
 }
@@ -328,151 +313,128 @@ pub(crate) fn build_chooser_footer(app: &mut UiApp, frame: &mut Frame, tones: &T
 
     let mut trigger_accepted = false;
     let mut cancel_clicked = false;
+    let mut filter_changed = false;
 
     frame
         .column()
-        .with_opts(&LayoutOpts {
-            padding: optics_ui::Insets::xy(12.0, 10.0),
-            gap: 8.0,
-            cross: Align::Stretch,
-            bg: tones.toolbar,
-            border: tones.popover_border,
-            border_width: 1.0,
-            border_edges: optics_ui::BorderEdges::TOP,
-            ..Default::default()
-        })
+        .padding(Insets::xy(12.0, 10.0))
+        .gap(8.0)
+        .cross(Align::Stretch)
+        .bg(tones.toolbar)
+        .border(tones.popover_border)
+        .border_width(1.0)
+        .border_edges(BorderEdges::TOP)
         .show(|frame| {
             // In SaveFile mode, show save name input row
             if mode == FileChooserMode::SaveFile {
-                frame
-                    .row()
-                    .with_opts(&LayoutOpts {
-                        gap: 8.0,
-                        cross: Align::Center,
-                        ..Default::default()
-                    })
-                    .show(|frame| {
-                        frame.label("File name:");
-                        frame.flex(1.0);
-                        frame.size_next(0.0, 32.0);
-                        let resp = frame.textedit(
-                            "##save-name",
-                            &mut chooser.save_name,
-                            &TextEditOpts {
-                                select_all_on_focus: true,
-                                submit_on_enter: true,
-                                ..Default::default()
-                            },
-                        );
-                        capture_save_name(chooser, frame);
-                        if resp.submitted {
-                            trigger_accepted = true;
-                        }
-                    });
+                frame.row().gap(8.0).cross(Align::Center).show(|frame| {
+                    frame.label("File name:");
+                    let resp = frame
+                        .field("save-name", &mut chooser.save_name)
+                        .flex(1.0)
+                        .height(32.0)
+                        .select_all_on_focus(true)
+                        .submit_on_enter(true)
+                        .show();
+                    chooser.save_name_focused_now = resp.focused;
+                    if resp.submitted {
+                        trigger_accepted = true;
+                    }
+                });
             }
 
             // In SaveFiles mode, show summary of files to be saved
             if mode == FileChooserMode::SaveFiles {
-                frame
-                    .row()
-                    .with_opts(&LayoutOpts {
-                        gap: 8.0,
-                        cross: Align::Center,
-                        ..Default::default()
-                    })
-                    .show(|frame| {
-                        let count = chooser.request.files.len();
-                        let text = if count == 1 {
-                            "Saving 1 file to selected folder".to_string()
-                        } else {
-                            format!("Saving {count} files to selected folder")
-                        };
-                        frame.label(&text);
-                    });
+                frame.row().gap(8.0).cross(Align::Center).show(|frame| {
+                    let count = chooser.request.files.len();
+                    let text = if count == 1 {
+                        "Saving 1 file to selected folder".to_string()
+                    } else {
+                        format!("Saving {count} files to selected folder")
+                    };
+                    frame.label(&text);
+                });
             }
 
             // Choices row (if choices are configured)
             if !choice_defs.is_empty() {
-                frame
-                    .row()
-                    .with_opts(&LayoutOpts {
-                        gap: 16.0,
-                        cross: Align::Center,
-                        ..Default::default()
-                    })
-                    .show(|frame| {
-                        for choice in &choice_defs {
-                            build_choice_widget(chooser, frame, choice, tones);
-                        }
-                    });
+                frame.row().gap(16.0).cross(Align::Center).show(|frame| {
+                    for choice in &choice_defs {
+                        build_choice_widget(chooser, frame, choice);
+                    }
+                });
             }
 
             // Action row: Filter dropdown on left, Cancel / Accept buttons on right
-            frame
-                .row()
-                .with_opts(&LayoutOpts {
-                    gap: 8.0,
-                    cross: Align::Center,
-                    ..Default::default()
-                })
-                .show(|frame| {
-                    // Filter dropdown
-                    if !chooser.filters.is_empty() {
-                        let current_label = chooser
-                            .filters
-                            .get(chooser.filter_index)
-                            .map(|f| f.label.as_str())
-                            .unwrap_or("All files");
-                        let label_btn = format!("{current_label} ▾");
-                        if frame.button(&label_btn) {
-                            chooser.filter_menu_open = !chooser.filter_menu_open;
+            frame.row().gap(8.0).cross(Align::Center).show(|frame| {
+                // Filter dropdown (native Optics ComboBox)
+                if !chooser.filters.is_empty() {
+                    let items: Vec<ComboBoxItem> = chooser
+                        .filters
+                        .iter()
+                        .map(|f| ComboBoxItem::new(&f.label))
+                        .collect();
+                    let mut selected = chooser.filter_index as i32;
+                    let res = ComboBox::new("chooser-filter")
+                        .width(220.0)
+                        .height(0.0)
+                        .show(frame, &items, &mut selected);
+                    if res.changed && selected >= 0 {
+                        chooser.filter_index = selected as usize;
+                        filter_changed = true;
+                    }
+                }
+
+                if allows_multiple && eligible_count > 0 {
+                    let summary = match mode {
+                        FileChooserMode::OpenDirectory => {
+                            if eligible_count == 1 {
+                                "1 folder selected".to_string()
+                            } else {
+                                format!("{eligible_count} folders selected")
+                            }
                         }
-                    }
-
-                    if allows_multiple && eligible_count > 0 {
-                        let summary = match mode {
-                            FileChooserMode::OpenDirectory => {
-                                if eligible_count == 1 {
-                                    "1 folder selected".to_string()
-                                } else {
-                                    format!("{eligible_count} folders selected")
-                                }
+                        _ => {
+                            if eligible_count == 1 {
+                                "1 file selected".to_string()
+                            } else {
+                                format!("{eligible_count} files selected")
                             }
-                            _ => {
-                                if eligible_count == 1 {
-                                    "1 file selected".to_string()
-                                } else {
-                                    format!("{eligible_count} files selected")
-                                }
-                            }
-                        };
-                        theme::label_colored_sized(frame, &summary, 12.0, tones.muted);
-                    }
+                        }
+                    };
+                    theme::label_colored_sized(frame, &summary, 12.0, tones.muted);
+                }
 
-                    frame.flex(1.0);
-                    frame.spacer(0.0);
+                frame.flex(1.0);
+                frame.spacer(0.0);
 
-                    // Cancel button
-                    frame.size_next(84.0, 32.0);
-                    if frame.button("Cancel") {
-                        cancel_clicked = true;
-                    }
+                // Cancel button
+                if frame.action("Cancel").size(84.0, 32.0).show().clicked {
+                    cancel_clicked = true;
+                }
 
-                    // Accept button
-                    frame.size_next(100.0, 32.0);
-                    frame.push_style(
-                        optics_ui::Style::new()
+                // Accept button
+                let accepted = frame
+                    .action(&accept_label)
+                    .size(100.0, 32.0)
+                    .style(
+                        Style::new()
                             .with_bg(tones.selected)
                             .with_bg_pressed(tones.selected),
-                    );
-                    let accepted = frame.button(&accept_label);
-                    frame.pop_style();
+                    )
+                    .show()
+                    .clicked;
 
-                    if accepted {
-                        trigger_accepted = true;
-                    }
-                });
+                if accepted {
+                    trigger_accepted = true;
+                }
+            });
         });
+
+    if filter_changed && let Some(chooser) = &app.chooser {
+        let filter = chooser.active_filter();
+        app.state.set_file_filter(filter);
+    }
 
     if cancel_clicked {
         if let Some(chooser) = &mut app.chooser {
@@ -484,18 +446,7 @@ pub(crate) fn build_chooser_footer(app: &mut UiApp, frame: &mut Frame, tones: &T
     }
 }
 
-fn capture_save_name(chooser: &mut ChooserState, frame: &mut Frame) {
-    let resp = frame.response();
-    chooser.save_name_id = resp.id;
-    chooser.save_name_focused_now = resp.focused;
-}
-
-fn build_choice_widget(
-    chooser: &mut ChooserState,
-    frame: &mut Frame,
-    choice: &Choice,
-    tones: &Tones,
-) {
+fn build_choice_widget(chooser: &mut ChooserState, frame: &mut Frame, choice: &Choice) {
     let current_val = chooser
         .choices
         .iter()
@@ -517,111 +468,40 @@ fn build_choice_widget(
             }
         }
     } else {
-        // Combobox with options
-        let opt_label = choice
+        // Native Optics v0.0.94 ComboBox with keyboard navigation and transient dismissal.
+        let items: Vec<ComboBoxItem> = choice
             .options
             .iter()
-            .find(|(id, _)| id == current_val)
-            .map(|(_, l)| l.as_str())
-            .unwrap_or(current_val);
-        let btn_text = format!("{}: {} ▾", choice.label, opt_label);
-        let popup_id = format!("choice-popup-{}", choice.id);
-        if frame.button(&btn_text) {
-            frame.place_toggle(&popup_id);
-        }
-        let anchor = frame.response().rect;
-        frame.place(
-            &popup_id,
-            &PlaceOpts {
-                mode: PlaceMode::Anchored,
-                rect: anchor,
-                layout: LayoutOpts {
-                    gap: 2.0,
-                    padding: optics_ui::Insets::all(4.0),
-                    cross: Align::Stretch,
-                    bg: tones.popover,
-                    border: tones.popover_border,
-                    border_width: 1.0,
-                    corner_radii: CornerRadii::uniform(8.0),
-                    shadow: tones.popover_shadow,
-                    min_width: anchor.w.max(140.0),
-                    ..Default::default()
-                },
-                transient: true,
-                ..Default::default()
-            },
-            |frame| {
-                for (opt_id, opt_label) in &choice.options {
-                    if frame.button(opt_label) {
-                        if let Some(pos) =
-                            chooser.choices.iter().position(|(id, _)| id == &choice.id)
-                        {
-                            chooser.choices[pos].1 = opt_id.clone();
-                        } else {
-                            chooser.choices.push((choice.id.clone(), opt_id.clone()));
-                        }
-                        frame.place_close(&popup_id);
-                    }
-                }
-            },
-        );
-    }
-}
-
-/// Render the filter dropdown popup if active.
-pub(crate) fn build_filter_popover(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
-    let Some(chooser) = &mut app.chooser else {
-        return;
-    };
-    if !chooser.filter_menu_open {
-        return;
-    }
-
-    if frame.place_is_open(CHOOSER_FILTER_DROPDOWN) {
-        // Already open
-    } else {
-        frame.place_open(CHOOSER_FILTER_DROPDOWN);
-    }
-
-    let mut selected_idx = None;
-    frame.place(
-        CHOOSER_FILTER_DROPDOWN,
-        &PlaceOpts {
-            mode: PlaceMode::Centered,
-            band: Band::Modal,
-            layout: LayoutOpts {
-                gap: 4.0,
-                padding: optics_ui::Insets::all(8.0),
-                cross: Align::Stretch,
-                bg: tones.popover,
-                border: tones.popover_border,
-                border_width: 1.0,
-                corner_radii: CornerRadii::uniform(12.0),
-                shadow: tones.popover_shadow,
-                min_width: 260.0,
-                ..Default::default()
-            },
-            transient: true,
-            ..Default::default()
-        },
-        |frame| {
-            theme::label_colored(frame, "Select Filter", tones.muted);
-            for (idx, filter) in chooser.filters.iter().enumerate() {
-                if frame.button(&filter.label) {
-                    selected_idx = Some(idx);
-                }
+            .map(|(_, opt_label)| ComboBoxItem::new(opt_label))
+            .collect();
+        let mut selected = choice
+            .options
+            .iter()
+            .position(|(id, _)| id == current_val)
+            .map_or(0, |idx| idx as i32);
+        let combo_id = format!("choice-{}", choice.id);
+        let label = format!("{}:", choice.label);
+        let mut changed = false;
+        frame.row().gap(6.0).cross(Align::Center).show(|frame| {
+            frame.label(&label);
+            let res = ComboBox::new(&combo_id).width(160.0).height(0.0).show(
+                frame,
+                &items,
+                &mut selected,
+            );
+            changed = res.changed;
+        });
+        if changed
+            && let Some((opt_id, _)) = usize::try_from(selected)
+                .ok()
+                .and_then(|idx| choice.options.get(idx))
+        {
+            if let Some(pos) = chooser.choices.iter().position(|(id, _)| id == &choice.id) {
+                chooser.choices[pos].1 = opt_id.clone();
+            } else {
+                chooser.choices.push((choice.id.clone(), opt_id.clone()));
             }
-        },
-    );
-
-    if let Some(idx) = selected_idx {
-        chooser.filter_index = idx;
-        chooser.filter_menu_open = false;
-        frame.place_close(CHOOSER_FILTER_DROPDOWN);
-        let filter = chooser.active_filter();
-        app.state.set_file_filter(filter);
-    } else if !frame.place_is_open(CHOOSER_FILTER_DROPDOWN) {
-        chooser.filter_menu_open = false;
+        }
     }
 }
 
@@ -655,8 +535,6 @@ pub(crate) fn build_overwrite_modal(app: &mut UiApp, frame: &mut Frame, tones: &
                 padding: optics_ui::Insets::all(16.0),
                 cross: Align::Stretch,
                 bg: tones.card,
-                border: tones.popover_border,
-                border_width: 1.0,
                 corner_radii: CornerRadii::uniform(14.0),
                 shadow: tones.modal_shadow,
                 min_width: 360.0,
@@ -666,38 +544,33 @@ pub(crate) fn build_overwrite_modal(app: &mut UiApp, frame: &mut Frame, tones: &
             ..Default::default()
         },
         |frame| {
-            frame.row().with_opts(&LayoutOpts {
-                    gap: 8.0,
-                    cross: Align::Center,
-                    ..Default::default()
-                }).show(|frame| {
-                    icons.icon(frame, ids::AlertCircle, 24.0);
-                    frame.label("Replace existing file?");
-                });
+            frame.row().gap(8.0).cross(Align::Center).show(|frame| {
+                icons.icon(frame, ids::AlertCircle, 24.0);
+                frame.label("Replace existing file?");
+            });
 
             frame.label(&format!(
                 "A file named \"{target_name}\" already exists. Replacing it will overwrite its contents."
             ));
 
-            frame.row().with_opts(&LayoutOpts {
-                    gap: 8.0,
-                    cross: Align::Center,
-                    ..Default::default()
-                }).show(|frame| {
-                    frame.flex(1.0);
-                    frame.spacer(0.0);
+            frame.row().gap(8.0).cross(Align::Center).show(|frame| {
+                frame.flex(1.0);
+                frame.spacer(0.0);
 
-                    if frame.button("Cancel") {
-                        action = Some(false);
-                    }
+                if frame.button("Cancel") {
+                    action = Some(false);
+                }
 
-                    frame.size_next(90.0, 32.0);
-                    frame.push_style(optics_ui::Style::new().with_bg(tones.selected));
-                    if frame.button("Replace") {
-                        action = Some(true);
-                    }
-                    frame.pop_style();
-                });
+                if frame
+                    .action("Replace")
+                    .size(90.0, 32.0)
+                    .style(Style::new().with_bg(tones.selected))
+                    .show()
+                    .clicked
+                {
+                    action = Some(true);
+                }
+            });
         },
     );
 
@@ -859,25 +732,25 @@ pub fn run_chooser(
 
     let config = optics_app::Config::new(&window_title)?
         .app_id(&app_id)?
-        .size(960, 640);
+        .size(960, 640)
+        .devtools(crate::devtools_mode());
 
     let app = std::rc::Rc::new(std::cell::RefCell::new(app));
     let app_start = app.clone();
     let app_build = app.clone();
     let app_stop = app.clone();
 
-    optics_app::Application::run_with_lifecycle(
-        config,
-        Some(move |host: optics_app::StartHost| {
+    optics_app::Application::builder(config)
+        .on_start(move |host: optics_app::StartHost| {
             crate::device::set_device(host.optics_gfx_device().as_raw());
             app_start.borrow_mut().start(&mut host.ui());
             true
-        }),
-        Some(move |host: optics_app::StopHost| {
+        })
+        .on_stop(move |host: optics_app::StopHost| {
             app_stop.borrow_mut().shutdown(&mut host.ui());
             crate::device::clear_device();
-        }),
-        move |frame, input| {
+        })
+        .run(move |frame, input| {
             let mut app = app_build.borrow_mut();
             app.build(frame, input);
             if let Some(chooser) = &app.chooser
@@ -886,10 +759,7 @@ pub fn run_chooser(
             {
                 *result_clone.lock().unwrap() = chooser.result.clone();
             }
-        },
-        // Pure optics-ui chrome: no host canvas recording (Optics ADR-0127).
-        None::<fn(optics_app::RecordHost)>,
-    )?;
+        })?;
 
     let res = result_holder
         .lock()
@@ -931,12 +801,23 @@ mod tests {
                 }],
             )],
             current_filter: None,
-            choices: vec![arca_engine::chooser::Choice {
-                id: "read_only".into(),
-                label: "Read only".into(),
-                options: Vec::new(),
-                selected: "false".into(),
-            }],
+            choices: vec![
+                arca_engine::chooser::Choice {
+                    id: "read_only".into(),
+                    label: "Read only".into(),
+                    options: Vec::new(),
+                    selected: "false".into(),
+                },
+                arca_engine::chooser::Choice {
+                    id: "encoding".into(),
+                    label: "Encoding".into(),
+                    options: vec![
+                        ("utf8".into(), "UTF-8".into()),
+                        ("latin1".into(), "Latin-1".into()),
+                    ],
+                    selected: "utf8".into(),
+                },
+            ],
             files: Vec::new(),
         };
         app.chooser = Some(ChooserState::new(req));
@@ -1187,7 +1068,7 @@ mod tests {
         // Ctrl+A selects sub/, a.txt, b.txt.
         let mut ctrl_a = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
         ctrl_a.set_mods(optics_ui::mods::CTRL);
-        ctrl_a.push_key('a' as i32, true, false);
+        ctrl_a.push_key(optics_ui::key::char('a'), true, false);
         frame(&mut app, &mut ui, &ctrl_a);
         assert_eq!(app.state.selected_count(), 3);
 
@@ -1295,7 +1176,7 @@ mod tests {
         // Ctrl+A must be a no-op in single-select chooser.
         let mut ctrl_a = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
         ctrl_a.set_mods(optics_ui::mods::CTRL);
-        ctrl_a.push_key('a' as i32, true, false);
+        ctrl_a.push_key(optics_ui::key::char('a'), true, false);
         frame(&mut app, &mut ui, &ctrl_a);
         assert_eq!(
             app.state.selected_count(),

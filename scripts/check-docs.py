@@ -5,12 +5,13 @@
 documented in the same change that introduces them. Review discipline alone
 did not hold: the CLI reference was missing `--new-window`, the configuration
 reference documented a `sort = modified` value the parser rejected, and the
-shortcut reference omitted seven bound keys.
+shortcut reference both omitted bound keys and listed a phantom `Ctrl+N` alias.
 
 Each check below derives the surface from the *source* and asserts the
-reference documents it, so the two can no longer drift silently.
+reference documents it (failing closed if the source anchor disappears so a
+refactor can never turn a gate into a silent no-op).
 
-Usage: check-docs.py {cli|config|keys|links}
+Usage: check-docs.py {cli|config|keys|links|tests}
 """
 
 from __future__ import annotations
@@ -56,13 +57,15 @@ def source_cli_flags() -> set[str]:
     text = read(ROOT / "crates" / "arca" / "src" / "cli.rs")
     # Test code uses deliberate non-flags ("-x") to exercise rejection.
     text = text.split("#[cfg(test)]", 1)[0]
-    flags: set[str] = set()
     parts = text.split("fn unknown_options", 1)
-    if len(parts) == 2:
-        body = parts[1].split("\n    }\n", 1)[0]
-        flags.update(re.findall(r'"(-{1,2}[a-zA-Z0-9][a-zA-Z0-9-]*)"', body))
+    if len(parts) != 2:
+        fail("could not locate `fn unknown_options` in crates/arca/src/cli.rs")
+    body = parts[1].split("\n    }\n", 1)[0]
+    flags: set[str] = set(re.findall(r'"(-{1,2}[a-zA-Z0-9][a-zA-Z0-9-]*)"', body))
     # Single-letter forms are matched through `matches!` elsewhere in the file.
     flags.update(re.findall(r'"(-[A-Za-z0-9])"', text))
+    if not flags:
+        fail("could not derive any CLI flags from crates/arca/src/cli.rs")
     return flags
 
 
@@ -80,11 +83,12 @@ def check_cli() -> None:
     # -h/-V), so hold it to the same standard as the reference.
     cli_source = read(ROOT / "crates" / "arca" / "src" / "cli.rs")
     usage = cli_source.split("pub const USAGE", 1)
-    if len(usage) == 2:
-        body = usage[1].split('";', 1)[0]
-        undocumented_in_usage = {flag for flag in source if flag not in body}
-        if undocumented_in_usage:
-            fail(f"--help text omits accepted flags: {sorted(undocumented_in_usage)}")
+    if len(usage) != 2:
+        fail("could not locate `pub const USAGE` in crates/arca/src/cli.rs")
+    body = usage[1].split('";', 1)[0]
+    undocumented_in_usage = {flag for flag in source if flag not in body}
+    if undocumented_in_usage:
+        fail(f"--help text omits accepted flags: {sorted(undocumented_in_usage)}")
     stale = documented - source - ignorable
     if stale:
         fail(f"CLI flags documented but not parsed by crates/arca: {sorted(stale)}")
@@ -96,6 +100,8 @@ def check_cli() -> None:
 
 def check_config() -> None:
     source = read(ROOT / "crates" / "arca-engine" / "src" / "config.rs")
+    if "fn apply_str" not in source or "fn to_str" not in source:
+        fail("could not locate `Config::apply_str`/`to_str` in crates/arca-engine/src/config.rs")
     knob_block = source.split("fn apply_str", 1)[1].split("fn to_str", 1)[0]
     keys = set(re.findall(r'"([a-z_]+)"\s*(?:if|\||=>)', knob_block))
     if not keys:
@@ -109,8 +115,12 @@ def check_config() -> None:
     # Enum-valued keys: every accepted spelling must be listed. `modified` was
     # documented while the parser rejected it, and vice versa for `mtime`.
     entry = read(ROOT / "crates" / "arca-engine" / "src" / "entry.rs")
+    if "pub fn parse" not in entry:
+        fail("could not locate `SortKey::parse` in crates/arca-engine/src/entry.rs")
     sort_arms = entry.split("pub fn parse", 1)[1].split("}", 1)[0]
     sort_values = set(re.findall(r'"([a-z]+)"', sort_arms))
+    if not sort_values:
+        fail("could not derive sort values from SortKey::parse")
     missing = {value for value in sort_values if f"`{value}`" not in reference}
     if missing:
         fail(f"sort values accepted but undocumented: {sorted(missing)}")
@@ -121,39 +131,106 @@ def check_config() -> None:
 # -------------------------------------------------------- keyboard shortcuts
 
 
+def source_shortcut_chords(handler: str) -> set[str]:
+    """Extract every `Ctrl+<Key>` / `Ctrl+Shift+<Key>` chord from `handle_keys`."""
+    chords: set[str] = set()
+    # Match `KEY_<LETTER> if shortcut ... =>` arms (which may wrap lines).
+    for letter, guard in re.findall(
+        r"\bKEY_([A-Z])\s+if\s+([^=]+?)\s*=>", handler, flags=re.DOTALL
+    ):
+        if "shortcut" not in guard:
+            continue
+        has_shift = re.search(r"(?<![!])\bshift\b", guard) is not None
+        chord = f"Ctrl+Shift+{letter}" if has_shift else f"Ctrl+{letter}"
+        chords.add(chord)
+
+    if re.search(r"\bTAB\s+if\s+ctrl\b", handler):
+        chords.add("Ctrl+Tab")
+        chords.add("Ctrl+Shift+Tab")
+
+    return chords
+
+
+def documented_shortcut_chords(reference: str) -> set[str]:
+    """Extract app-owned `Ctrl+...` keyboard chords from the reference.
+
+    Excludes the `Development Builds` section (shell-owned Optics DevTools
+    binding), pointer gestures (`Ctrl+Click`), and numeric range (`Ctrl+1..9`).
+    """
+    app_section = reference.split("## Development Builds", 1)[0]
+    chords: set[str] = set()
+    for token in re.findall(r"`(Ctrl\+(?:Shift\+)?(?:[A-Z]|Tab))`", app_section):
+        chords.add(token)
+    return chords
+
+
 def check_keys() -> None:
     source = read(ROOT / "crates" / "arca-ui" / "src" / "app.rs")
-    handler = source.split("fn handle_keys", 1)[1]
+    if "fn handle_keys" not in source:
+        fail("could not locate `fn handle_keys` in crates/arca-ui/src/app.rs")
+    handler = source.split("fn handle_keys", 1)[1].split("\n#[cfg(test)]", 1)[0]
     reference = read(DOCS / "reference" / "keyboard-shortcuts.md")
 
-    missing: list[str] = []
+    bound_chords = source_shortcut_chords(handler)
+    if len(bound_chords) < 5:
+        fail(
+            f"derived only {len(bound_chords)} shortcut chord(s) from handle_keys "
+            f"({sorted(bound_chords)}); parser likely drifted from app.rs"
+        )
 
-    # Ctrl+<letter> chords in the `k if ctrl => match` block.
-    ctrl_block = handler.split("k if ctrl => match", 1)
-    if len(ctrl_block) == 2:
-        for letter in re.findall(r"'([a-z0-9])'\s*(?:if|\|)?", ctrl_block[1].split("_ => {}", 1)[0]):
-            chord = f"Ctrl+{letter.upper()}"
-            if chord not in reference:
-                missing.append(chord)
+    doc_chords = documented_shortcut_chords(reference)
+    missing_chords = bound_chords - doc_chords
+    if missing_chords:
+        fail(
+            "bound shortcut chords undocumented in docs/reference/keyboard-shortcuts.md: "
+            f"{sorted(missing_chords)}"
+        )
 
-    # Named keys handled through `optics_ui::key::*` guards.
+    stale_chords = doc_chords - bound_chords
+    if stale_chords:
+        fail(
+            "shortcut chords documented in docs/reference/keyboard-shortcuts.md "
+            f"but not bound in crates/arca-ui/src/app.rs: {sorted(stale_chords)}"
+        )
+
+    missing_named: list[str] = []
+    # Digit range for tab jumping (`Ctrl+1` … `Ctrl+9`).
+    if "(KEY_1..=KEY_9)" in handler and ("`Ctrl+1`" not in reference or "`Ctrl+9`" not in reference):
+        missing_named.append("Ctrl+1..9")
+
+    # Named keys and Alt navigation chords handled through `optics_ui::key::*`.
     named = {
         "F2": r"key::F2",
         "F3": r"key::F3",
         "F5": r"key::F5",
         "F11": r"key::F11",
-        "Delete": r"key::DELETE",
+        "Delete": r"key::DELETE\s+if\s+!shortcut",
+        "Shift+Delete": r"key::DELETE\s+if\s+shift",
         "Enter": r"key::RETURN",
         "Backspace": r"key::BACKSPACE",
-        "Space": r"KEY_SPACE if",
+        "Space": r"KEY_SPACE\s+if",
+        "Alt+Left Arrow": r"key::LEFT\s+if\s+alt",
+        "Alt+Right Arrow": r"key::RIGHT\s+if\s+alt",
+        "Alt+Up Arrow": r"key::UP\s+if\s+alt",
     }
+    matched_named = 0
     for label, pattern in named.items():
-        if re.search(pattern, handler) and label not in reference:
-            missing.append(label)
+        if re.search(pattern, handler):
+            matched_named += 1
+            if label not in reference:
+                missing_named.append(label)
+    if matched_named == 0:
+        fail("derived zero named shortcuts from handle_keys; parser drifted from app.rs")
+    if missing_named:
+        fail(
+            "bound named shortcuts undocumented in docs/reference/keyboard-shortcuts.md: "
+            f"{missing_named}"
+        )
 
-    if missing:
-        fail(f"bound shortcuts undocumented in docs/reference/keyboard-shortcuts.md: {missing}")
-    ok("keyboard reference covers every bound shortcut group")
+    ok(
+        f"keyboard reference matches {len(bound_chords)} shortcut chords "
+        f"and {matched_named} named/Alt bindings"
+    )
 
 
 # ------------------------------------------------------------- doc links

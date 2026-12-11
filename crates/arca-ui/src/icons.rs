@@ -14,8 +14,7 @@ mod vector;
 
 use arca_engine::bookmarks::BookmarkKind;
 use arca_engine::entry::{Entry, FileType};
-use optics_ui::{Frame, Ui};
-use optics_ui_sys::optics_ui_icon_id;
+use optics_ui::{Frame, IconId, Ui};
 
 /// One glyph of arca's icon set; the variant name is the PascalCase of
 /// the SVG file name in `assets/icons/`.
@@ -157,7 +156,7 @@ impl AssetId {
 ///
 /// A plain table of generational ids, `Copy` so builders can hold it across
 /// closures that also borrow the app mutably. [`IconSet::EMPTY`] maps every
-/// glyph to `OPTICS_UI_ICON_NONE`, for which widgets draw no glyph.
+/// glyph to [`IconId::NONE`], for which widgets draw no glyph.
 ///
 /// Generational ids do not name their context: two fresh contexts hand out
 /// the same first ids. The set therefore records the address of the context
@@ -165,7 +164,7 @@ impl AssetId {
 /// free that context's same-numbered glyphs) is caught instead of silent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct IconSet {
-    ids: [optics_ui_icon_id; AssetId::COUNT],
+    ids: [IconId; AssetId::COUNT],
     /// Address of the owning `optics_ui`, or 0 for [`IconSet::EMPTY`]. Kept
     /// as an address, never dereferenced.
     owner: usize,
@@ -179,12 +178,12 @@ impl Default for IconSet {
 
 impl IconSet {
     pub(crate) const EMPTY: IconSet = IconSet {
-        ids: [optics_ui_icon_id::OPTICS_UI_ICON_NONE; AssetId::COUNT],
+        ids: [IconId::NONE; AssetId::COUNT],
         owner: 0,
     };
 
     /// Decode every asset and register it on `ui`. A glyph that fails to
-    /// decode or register is logged and left as `OPTICS_UI_ICON_NONE`; the
+    /// decode or register is logged and left as [`IconId::NONE`]; the
     /// `every_asset_registers` test keeps that from shipping.
     pub(crate) fn register(ui: &mut Ui) -> IconSet {
         let mut set = IconSet {
@@ -195,12 +194,8 @@ impl IconSet {
             let registered = vector::decode(asset.svg())
                 .map_err(|e| e.to_string())
                 .and_then(|icon| {
-                    ui.register_icon(
-                        &icon.cmds,
-                        &icon.runs,
-                        optics_ui_sys::optics_ui_icon_paint::OPTICS_UI_ICON_PAINT_FILL,
-                    )
-                    .ok_or_else(|| "optics-ui rejected the command stream".to_owned())
+                    ui.register_icon(&icon)
+                        .ok_or_else(|| "optics-ui rejected the vector icon".to_owned())
                 });
             match registered {
                 Ok(id) => set.ids[asset as usize] = id,
@@ -241,12 +236,12 @@ impl IconSet {
             && self.ids.iter().all(|&id| {
                 // SAFETY: `raw` is live for this borrow; icon_info only reads
                 // the context's registry.
-                !unsafe { optics_ui_sys::optics_ui_icon_info(raw, id) }.is_null()
+                !unsafe { optics_ui::sys::optics_ui_icon_info(raw, id.raw()) }.is_null()
             })
     }
 
     /// The context-local icon id for `asset`.
-    pub(crate) fn id(&self, asset: AssetId) -> optics_ui_icon_id {
+    pub(crate) fn id(&self, asset: AssetId) -> IconId {
         self.ids[asset as usize]
     }
 
@@ -259,7 +254,7 @@ impl IconSet {
     pub(crate) fn button(&self, frame: &mut Frame, asset: AssetId, box_size: f32) -> bool {
         subtle_icon_button(
             frame,
-            &format!("##icon-{asset:?}"),
+            &format!("icon-{asset:?}"),
             self.id(asset),
             box_size,
             false,
@@ -280,14 +275,14 @@ impl IconSet {
         let glyph = if is_checked { checked } else { unchecked };
         subtle_icon_button(
             frame,
-            &format!("##icon-toggle-{unchecked:?}-{checked:?}"),
+            &format!("icon-toggle-{unchecked:?}-{checked:?}"),
             self.id(glyph),
             box_size,
             is_checked,
         )
     }
 
-    /// Full-width sidebar/menu row with a leading icon, compact 30px height, and 18px icon size.
+    /// Full-width menu row with a leading icon, compact 30px height, and 18px icon size.
     pub(crate) fn selectable(
         &self,
         frame: &mut Frame,
@@ -295,50 +290,51 @@ impl IconSet {
         label: &str,
         selected: bool,
     ) -> bool {
-        self.selectable_sized(frame, asset, label, selected, 30.0, 18.0)
+        frame
+            .item(label)
+            .selected(selected)
+            .icon(self.id(asset), 18.0)
+            .height(30.0)
+            .ellipsis()
+            .show()
+            .clicked
     }
 
-    /// Full-width sidebar/menu row with explicit height and icon size.
-    pub(crate) fn selectable_sized(
+    /// Full-width desktop sidebar row with a leading icon, compact 30px height,
+    /// 18px icon size, ellipsis overflow, and native `CursorPolicy::Arrow`
+    /// (Optics v0.0.94).
+    pub(crate) fn selectable_arrow(
         &self,
         frame: &mut Frame,
         asset: AssetId,
         label: &str,
         selected: bool,
-        height: f32,
-        icon_size: f32,
-    ) -> bool {
-        frame.size_next(0.0, height);
-        frame.selectable_with_icon(label, self.id(asset), selected, icon_size)
+    ) -> optics_ui::Response {
+        frame
+            .item(label)
+            .selected(selected)
+            .icon(self.id(asset), 18.0)
+            .height(30.0)
+            .arrow()
+            .ellipsis()
+            .show()
     }
 }
 
-/// A subtle-variant icon button with an explicit widget id and square hit
-/// target. The safe `Frame::icon_button` takes neither, so this drops to
-/// the `optics_ui_button` descriptor.
+/// A subtle-variant icon button with an explicit widget id and square hit target.
 fn subtle_icon_button(
     frame: &mut Frame,
     id: &str,
-    icon: optics_ui_icon_id,
+    icon: IconId,
     box_size: f32,
     active: bool,
 ) -> bool {
-    let c = std::ffi::CString::new(id).expect("icon widget ids contain no NUL");
-    let opts = optics_ui_sys::optics_ui_button_opts {
-        box_: optics_ui_sys::optics_ui_box {
-            id: c.as_ptr(),
-            width: box_size,
-            height: box_size,
-            ..Default::default()
-        },
-        icon,
-        variant: optics_ui_sys::optics_ui_button_variant::OPTICS_UI_BUTTON_SUBTLE,
-        active,
-        ..Default::default()
-    };
-    // SAFETY: the frame's context is live inside its begin/end pair, and
-    // `c` outlives the call.
-    unsafe { optics_ui_sys::optics_ui_button(frame.as_raw(), &opts).clicked }
+    frame
+        .icon_action(id, icon)
+        .size(box_size, box_size)
+        .active(active)
+        .show()
+        .clicked
 }
 
 /// Icon for a directory entry (type glyph + MIME / extension mapping).
@@ -442,12 +438,7 @@ mod tests {
     fn every_asset_decodes() {
         for asset in AssetId::ALL {
             let icon = vector::decode(asset.svg()).unwrap_or_else(|e| panic!("{asset:?}: {e}"));
-            let covered: u32 = icon.runs.iter().map(|r| r.count).sum();
-            assert_eq!(
-                covered as usize,
-                icon.cmds.len(),
-                "{asset:?}: runs cover every command"
-            );
+            assert!(!icon.is_empty(), "{asset:?}: decoded icon has geometry");
         }
     }
 
@@ -467,13 +458,9 @@ mod tests {
         let mut set = IconSet::register(&mut ui);
         for asset in AssetId::ALL {
             let id = set.id(asset);
-            assert_ne!(
-                id,
-                optics_ui_icon_id::OPTICS_UI_ICON_NONE,
-                "{asset:?} failed to register"
-            );
+            assert!(!id.is_none(), "{asset:?} failed to register");
             assert!(
-                id.0 >= optics_ui_icon_id::OPTICS_UI_ICON_BUILTIN_COUNT.0,
+                id.raw().0 >= optics_ui::sys::optics_ui_icon_id::OPTICS_UI_ICON_BUILTIN_COUNT.0,
                 "{asset:?} aliases a built-in"
             );
         }
@@ -495,7 +482,8 @@ mod tests {
         // Unregistering from one context leaves the other's glyphs intact.
         set_a.unregister(&mut a);
         // SAFETY: `b` is live; icon_info only reads its registry.
-        let desc = unsafe { optics_ui_sys::optics_ui_icon_info(b.as_raw(), set_b.id(ids::Folder)) };
+        let desc =
+            unsafe { optics_ui::sys::optics_ui_icon_info(b.as_raw(), set_b.id(ids::Folder).raw()) };
         assert!(!desc.is_null(), "context b still owns its folder glyph");
         set_b.unregister(&mut b);
     }

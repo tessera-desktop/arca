@@ -107,7 +107,6 @@ fn engine_layer_never_links_the_graphics_stack() {
         "optics-gfx-sys",
         "optics-text",
         "optics-text-sys",
-        "optics-motion",
         "optics",
         "arca-ui",
         "arca",

@@ -38,9 +38,10 @@ fn hundreds_of_row_clicks_are_bounded_and_keep_one_selection() {
         "400 clicks took {:?}; a per-click stall is the freeze symptom",
         start.elapsed()
     );
+    let stats = harness.ui.stats();
     assert!(
-        !harness.ui.overflowed(),
-        "repeated clicks must not exhaust the 1 MiB frame arena"
+        stats.overflow.is_empty() && stats.duplicate_count == 0,
+        "repeated clicks must not produce diagnostics: {stats:?}"
     );
     assert_eq!(
         harness.app.state.selected_count(),
@@ -71,7 +72,11 @@ fn repeated_settings_and_view_changes_return_to_quiescence() {
         "repeated chrome interaction took {:?}",
         start.elapsed()
     );
-    assert!(!harness.ui.overflowed());
+    let stats = harness.ui.stats();
+    assert!(
+        stats.overflow.is_empty() && stats.duplicate_count == 0,
+        "unexpected diagnostics: {stats:?}"
+    );
     assert!(
         !harness.ui.anim_pending(),
         "the chrome must settle after the last interaction"
@@ -101,5 +106,9 @@ fn rapid_directory_double_clicks_are_bounded() {
         "30 navigate round-trips took {:?}",
         start.elapsed()
     );
-    assert!(!harness.ui.overflowed());
+    let stats = harness.ui.stats();
+    assert!(
+        stats.overflow.is_empty() && stats.duplicate_count == 0,
+        "unexpected diagnostics: {stats:?}"
+    );
 }

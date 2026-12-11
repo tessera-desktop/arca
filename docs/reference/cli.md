@@ -90,4 +90,5 @@ paths to standard output upon confirmation.
 | `ARCA_LOG` | Log-file filter, e.g. `info` or `warn,arca_engine::watch=debug` (default `info`). |
 | `ARCA_LOG_STDERR` | stderr echo filter (default `warn`; `off` silences it). |
 | `ARCA_STALL_MS` | UI-stall alert threshold in milliseconds (default `750`). |
+| `OPTICS_DEVTOOLS` | `1` arms the Optics DevTools shortcut (`Ctrl+Shift+I`, `Cmd+Option+I` on macOS); `open` starts the drawer open. Honoured only by an Optics build compiled with DevTools (see [Inspect the UI with DevTools](../how-to/inspect-the-ui.md)). |
 | `WAYLAND_DISPLAY` | Wayland compositor socket name. |
