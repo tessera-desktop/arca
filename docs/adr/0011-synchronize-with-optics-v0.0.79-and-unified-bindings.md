@@ -205,7 +205,7 @@ rather than duplicating parsing in the application.
 - [ADR 0008: Synchronize with Optics v0.0.74](0008-synchronize-with-optics-v0.0.74-and-damage-quiescence.md)
 - [ADR 0009: Synchronize with Optics v0.0.76](0009-synchronize-with-optics-v0.0.76-and-native-frame-damage.md)
 - [ADR 0010: Synchronize with Optics v0.0.78](0010-synchronize-with-optics-v0.0.78-and-record-only-host-canvas.md)
-- [Optics Migration History](../dev/optics-migration.md)
+- [Optics Migration History](../dev/internals/optics-migration.md)
 - Optics ADR-0158: Transit Header-Only Vocabulary
 - Optics ADR-0159: Unified Cargo Workspace and Optics Facade Bindings
 - Optics ADR-0160: Unified Optics C Facade and Umbrella Distribution

@@ -4,23 +4,19 @@
 //! `org.freedesktop.impl.portal.FileChooser` requests.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
 use arca_engine::chooser::{
     BytePath, Choice, FileChooserMode, FileChooserRequest, FileChooserResponse, FileFilter,
 };
 use arca_engine::state::AppState;
-use optics_ui::patterns::{ComboBox, ComboBoxItem};
-use optics_ui::{
-    Align, Band, BorderEdges, CornerRadii, Frame, Input, Insets, LayoutOpts, MouseButton,
-    PlaceMode, PlaceOpts, Style, TextBuf,
-};
+use optics_ui::patterns::{ComboBox, ComboBoxItem, Dialog, DialogSize};
+use optics_ui::{Align, Frame, Input, Insets, TextBuf};
 
 use crate::app::UiApp;
 use crate::icons::ids;
-use crate::theme::{self, Tones};
+use crate::theme::Tones;
 
-pub(crate) const CHOOSER_OVERWRITE_MODAL: &str = "chooser-overwrite-modal";
+const CHOOSER_OVERWRITE_MODAL: &str = "chooser-overwrite-modal";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ChooserAcceptAction {
@@ -42,7 +38,6 @@ pub struct ChooserState {
     pub choices: Vec<(String, String)>,
     pub overwrite_confirm: Option<PathBuf>,
     pub result: Option<FileChooserResponse>,
-    pub done: bool,
 }
 
 impl ChooserState {
@@ -109,7 +104,6 @@ impl ChooserState {
             choices,
             overwrite_confirm: None,
             result: None,
-            done: false,
         }
     }
 
@@ -210,7 +204,7 @@ impl ChooserState {
     }
 
     pub fn accept_paths(&mut self, paths: Vec<PathBuf>) {
-        if self.done {
+        if self.result.is_some() {
             return;
         }
         let byte_paths: Vec<BytePath> = paths.into_iter().map(BytePath::from_path).collect();
@@ -220,19 +214,17 @@ impl ChooserState {
             current_filter,
             choices: self.choices.clone(),
         });
-        self.done = true;
     }
 
     pub fn cancel(&mut self) {
-        if self.done {
+        if self.result.is_some() {
             return;
         }
         self.result = Some(FileChooserResponse::Cancelled);
-        self.done = true;
     }
 }
 
-/// Build the top header for Chooser dialog mode (titlebar + close button).
+/// Build the top header for Chooser dialog mode (titlebar and window controls).
 pub(crate) fn build_chooser_header(
     app: &mut UiApp,
     frame: &mut Frame,
@@ -251,10 +243,11 @@ pub(crate) fn build_chooser_header(
             _ => "Open File",
         });
 
+    let controls = crate::toolbar::window::Controls::current();
     let mut close_clicked = false;
     frame
         .row()
-        .height(42.0)
+        .height(crate::layout::CHOOSER_HEADER)
         .padding(Insets::all(6.0))
         .gap(8.0)
         .cross(Align::Center)
@@ -263,25 +256,24 @@ pub(crate) fn build_chooser_header(
             frame.spacer(4.0);
 
             icons.icon(frame, ids::Folder, 18.0);
-            frame.label(title);
+            frame.text(title).weight(600.0).flex(1.0).ellipsis().show();
 
-            // Center drag region
-            frame.flex(1.0);
-            frame.spacer(0.0);
-
-            close_clicked = icons.button(frame, ids::X, 26.0);
+            close_clicked = controls.show(frame, icons);
         });
 
     if close_clicked {
         if let Some(chooser) = &mut app.chooser {
             chooser.cancel();
         }
-        optics_window::window_close();
-    } else if input.mouse_pressed(MouseButton::Left) {
+        optics_app::Application::quit();
+    } else if !frame.has_open_overlay() {
         let (cx, cy) = input.cursor();
         let (dw, _) = input.display_size();
-        if (0.0..=42.0).contains(&cy) && cx >= 0.0 && cx < dw - 34.0 {
-            optics_window::window_start_move();
+        if (0.0..=crate::layout::CHOOSER_HEADER).contains(&cy)
+            && cx >= 0.0
+            && cx < dw - 6.0 - controls.width()
+        {
+            controls.titlebar(input);
         }
     }
 }
@@ -309,7 +301,9 @@ pub(crate) fn build_chooser_footer(app: &mut UiApp, frame: &mut Frame, tones: &T
             FileChooserMode::OpenDirectory => "Select Folder".into(),
             FileChooserMode::OpenFile => "Open".into(),
         });
-    let choice_defs = chooser.request.choices.clone();
+    let (width, height) = app.viewport;
+    let accept_width = (frame.measure_text(&accept_label, 14.0).width + 32.0).clamp(100.0, 180.0);
+    let inline_filter = width >= 520.0;
 
     let mut trigger_accepted = false;
     let mut cancel_clicked = false;
@@ -321,9 +315,6 @@ pub(crate) fn build_chooser_footer(app: &mut UiApp, frame: &mut Frame, tones: &T
         .gap(8.0)
         .cross(Align::Stretch)
         .bg(tones.toolbar)
-        .border(tones.popover_border)
-        .border_width(1.0)
-        .border_edges(BorderEdges::TOP)
         .show(|frame| {
             // In SaveFile mode, show save name input row
             if mode == FileChooserMode::SaveFile {
@@ -356,35 +347,37 @@ pub(crate) fn build_chooser_footer(app: &mut UiApp, frame: &mut Frame, tones: &T
                 });
             }
 
-            // Choices row (if choices are configured)
-            if !choice_defs.is_empty() {
-                frame.row().gap(16.0).cross(Align::Center).show(|frame| {
-                    for choice in &choice_defs {
-                        build_choice_widget(chooser, frame, choice);
-                    }
-                });
+            // Keep the submit row outside the options scroll area. IDs belong to
+            // the request, so even choices with identical labels are independent.
+            if !chooser.request.choices.is_empty() {
+                let options_height = (chooser.request.choices.len() as f32 * 38.0 + 4.0)
+                    .min((height * 0.22).clamp(40.0, 152.0));
+                frame
+                    .scroll_area("chooser-options")
+                    .height(options_height)
+                    .show(|f| {
+                        f.column().gap(6.0).cross(Align::Stretch).show(|f| {
+                            for (choice, (_, value)) in
+                                chooser.request.choices.iter().zip(&mut chooser.choices)
+                            {
+                                f.push_id(&choice.id);
+                                build_choice_widget(f, choice, value);
+                                f.pop_id();
+                            }
+                        });
+                    });
             }
-
-            // Action row: Filter dropdown on left, Cancel / Accept buttons on right
+            if !inline_filter && !chooser.filters.is_empty() {
+                filter_changed = filter_menu(chooser, frame, (width - 24.0).max(60.0));
+            }
             frame.row().gap(8.0).cross(Align::Center).show(|frame| {
-                // Filter dropdown (native Optics ComboBox)
-                if !chooser.filters.is_empty() {
-                    let items: Vec<ComboBoxItem> = chooser
-                        .filters
-                        .iter()
-                        .map(|f| ComboBoxItem::new(&f.label))
-                        .collect();
-                    let mut selected = chooser.filter_index as i32;
-                    let res = ComboBox::new("chooser-filter")
-                        .width(220.0)
-                        .height(0.0)
-                        .show(frame, &items, &mut selected);
-                    if res.changed && selected >= 0 {
-                        chooser.filter_index = selected as usize;
-                        filter_changed = true;
-                    }
+                if inline_filter && !chooser.filters.is_empty() {
+                    filter_changed = filter_menu(
+                        chooser,
+                        frame,
+                        ((width - accept_width - 180.0) * 0.65).clamp(120.0, 220.0),
+                    );
                 }
-
                 if allows_multiple && eligible_count > 0 {
                     let summary = match mode {
                         FileChooserMode::OpenDirectory => {
@@ -402,11 +395,17 @@ pub(crate) fn build_chooser_footer(app: &mut UiApp, frame: &mut Frame, tones: &T
                             }
                         }
                     };
-                    theme::label_colored_sized(frame, &summary, 12.0, tones.muted);
+                    frame
+                        .text(&summary)
+                        .flex(1.0)
+                        .size(12.0)
+                        .color(tones.muted)
+                        .ellipsis()
+                        .show();
+                } else {
+                    frame.flex(1.0);
+                    frame.spacer(0.0);
                 }
-
-                frame.flex(1.0);
-                frame.spacer(0.0);
 
                 // Cancel button
                 if frame.action("Cancel").size(84.0, 32.0).show().clicked {
@@ -416,12 +415,10 @@ pub(crate) fn build_chooser_footer(app: &mut UiApp, frame: &mut Frame, tones: &T
                 // Accept button
                 let accepted = frame
                     .action(&accept_label)
-                    .size(100.0, 32.0)
-                    .style(
-                        Style::new()
-                            .with_bg(tones.selected)
-                            .with_bg_pressed(tones.selected),
-                    )
+                    .id("chooser-accept")
+                    .primary()
+                    .size(accept_width.min((width - 124.0).max(60.0)), 32.0)
+                    .tooltip(&accept_label)
                     .show()
                     .clicked;
 
@@ -440,118 +437,115 @@ pub(crate) fn build_chooser_footer(app: &mut UiApp, frame: &mut Frame, tones: &T
         if let Some(chooser) = &mut app.chooser {
             chooser.cancel();
         }
-        optics_window::window_close();
+        optics_app::Application::quit();
     } else if trigger_accepted {
         trigger_accept(app);
     }
 }
 
-fn build_choice_widget(chooser: &mut ChooserState, frame: &mut Frame, choice: &Choice) {
-    let current_val = chooser
-        .choices
+fn filter_menu(chooser: &mut ChooserState, frame: &mut Frame, width: f32) -> bool {
+    let items: Vec<_> = chooser
+        .filters
         .iter()
-        .find(|(id, _)| id == &choice.id)
-        .map(|(_, v)| v.as_str())
-        .unwrap_or(&choice.selected);
-
-    if choice.options.is_empty() {
-        // Boolean check button
-        let mut checked = current_val == "true";
-        if frame.checkbox(&choice.label, &mut checked) {
-            let new_val = if checked { "true" } else { "false" };
-            if let Some(pos) = chooser.choices.iter().position(|(id, _)| id == &choice.id) {
-                chooser.choices[pos].1 = new_val.to_string();
-            } else {
-                chooser
-                    .choices
-                    .push((choice.id.clone(), new_val.to_string()));
-            }
-        }
-    } else {
-        // Native Optics v0.0.94 ComboBox with keyboard navigation and transient dismissal.
-        let items: Vec<ComboBoxItem> = choice
-            .options
-            .iter()
-            .map(|(_, opt_label)| ComboBoxItem::new(opt_label))
-            .collect();
-        let mut selected = choice
-            .options
-            .iter()
-            .position(|(id, _)| id == current_val)
-            .map_or(0, |idx| idx as i32);
-        let combo_id = format!("choice-{}", choice.id);
-        let label = format!("{}:", choice.label);
-        let mut changed = false;
-        frame.row().gap(6.0).cross(Align::Center).show(|frame| {
-            frame.label(&label);
-            let res = ComboBox::new(&combo_id).width(160.0).height(0.0).show(
-                frame,
-                &items,
-                &mut selected,
-            );
-            changed = res.changed;
-        });
-        if changed
-            && let Some((opt_id, _)) = usize::try_from(selected)
-                .ok()
-                .and_then(|idx| choice.options.get(idx))
-        {
-            if let Some(pos) = chooser.choices.iter().position(|(id, _)| id == &choice.id) {
-                chooser.choices[pos].1 = opt_id.clone();
-            } else {
-                chooser.choices.push((choice.id.clone(), opt_id.clone()));
-            }
-        }
+        .map(|filter| ComboBoxItem::new(&filter.label))
+        .collect();
+    let mut selected = chooser.filter_index as i32;
+    if ComboBox::new("chooser-filter")
+        .width(width)
+        .show(frame, &items, &mut selected)
+        .changed
+        && let Ok(index) = usize::try_from(selected)
+        && index < items.len()
+    {
+        chooser.filter_index = index;
+        return true;
     }
+    false
+}
+
+fn build_choice_widget(frame: &mut Frame, choice: &Choice, value: &mut String) {
+    frame
+        .row()
+        .height(32.0)
+        .gap(8.0)
+        .cross(Align::Center)
+        .show(|f| {
+            if choice.options.is_empty() {
+                let mut checked = value == "true";
+                if f.checkbox(&choice.label, &mut checked) {
+                    *value = checked.to_string();
+                }
+            } else {
+                f.text(&choice.label).flex(1.0).ellipsis().show();
+                let items: Vec<_> = choice
+                    .options
+                    .iter()
+                    .map(|(_, label)| ComboBoxItem::new(label))
+                    .collect();
+                let mut selected = choice
+                    .options
+                    .iter()
+                    .position(|(id, _)| id == value)
+                    .map_or(0, |i| i as i32);
+                if ComboBox::new("option")
+                    .width(160.0)
+                    .show(f, &items, &mut selected)
+                    .changed
+                    && let Ok(index) = usize::try_from(selected)
+                    && let Some((id, _)) = choice.options.get(index)
+                {
+                    value.clone_from(id);
+                }
+            }
+        });
 }
 
 /// Render the overwrite confirmation modal if needed.
 pub(crate) fn build_overwrite_modal(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
     let icons = app.icons;
-    let Some(chooser) = &mut app.chooser else {
+    let display = app.viewport;
+    let Some(chooser) = &app.chooser else {
         return;
     };
     let Some(target) = chooser.overwrite_confirm.clone() else {
         return;
     };
 
-    if !frame.place_is_open(CHOOSER_OVERWRITE_MODAL) {
-        frame.place_open(CHOOSER_OVERWRITE_MODAL);
-    }
-
     let target_name = target
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
 
-    let mut action = None;
-    frame.place(
-        CHOOSER_OVERWRITE_MODAL,
-        &PlaceOpts {
-            mode: PlaceMode::Centered,
-            band: Band::Modal,
-            layout: LayoutOpts {
-                gap: 12.0,
-                padding: optics_ui::Insets::all(16.0),
-                cross: Align::Stretch,
-                bg: tones.card,
-                corner_radii: CornerRadii::uniform(14.0),
-                shadow: tones.modal_shadow,
-                min_width: 360.0,
-                ..Default::default()
-            },
-            transient: true,
-            ..Default::default()
-        },
-        |frame| {
-            frame.row().gap(8.0).cross(Align::Center).show(|frame| {
+    let Some((chrome, action)) = Dialog::new(CHOOSER_OVERWRITE_MODAL, "Replace existing file?")
+        .size(DialogSize::new(460.0, 216.0))
+        .close_icon(icons.id(ids::X))
+        .scrim_color(tones.scrim)
+        .show(frame, display, |frame| {
+            let mut action = None;
+            frame.row().gap(10.0).cross(Align::Center).show(|frame| {
                 icons.icon(frame, ids::AlertCircle, 24.0);
-                frame.label("Replace existing file?");
+                frame
+                    .column()
+                    .flex(1.0)
+                    .cross(Align::Stretch)
+                    .gap(4.0)
+                    .show(|f| {
+                        f.text(&target_name).weight(600.0).ellipsis().show();
+                        if let Some(parent) = target.parent() {
+                            f.text(&parent.to_string_lossy())
+                                .color(tones.muted)
+                                .size(12.0)
+                                .ellipsis()
+                                .show();
+                        }
+                    });
             });
-
-            frame.label(&format!(
-                "A file named \"{target_name}\" already exists. Replacing it will overwrite its contents."
-            ));
+            frame
+                .text("Replacing this file will overwrite its contents.")
+                .wrap(true)
+                .show();
+            frame.flex(1.0);
+            frame.spacer(0.0);
 
             frame.row().gap(8.0).cross(Align::Center).show(|frame| {
                 frame.flex(1.0);
@@ -563,42 +557,31 @@ pub(crate) fn build_overwrite_modal(app: &mut UiApp, frame: &mut Frame, tones: &
 
                 if frame
                     .action("Replace")
+                    .primary()
                     .size(90.0, 32.0)
-                    .style(Style::new().with_bg(tones.selected))
                     .show()
                     .clicked
                 {
                     action = Some(true);
                 }
             });
-        },
-    );
+            action
+        })
+    else {
+        return;
+    };
 
-    match action {
-        Some(true) => {
-            frame.place_close(CHOOSER_OVERWRITE_MODAL);
-            let Some(chooser) = &mut app.chooser else {
-                return;
-            };
-            chooser.overwrite_confirm = None;
-            chooser.accept_paths(vec![target]);
-            optics_window::window_close();
-        }
-        Some(false) => {
-            frame.place_close(CHOOSER_OVERWRITE_MODAL);
-            let Some(chooser) = &mut app.chooser else {
-                return;
-            };
+    if chrome.close_clicked || action == Some(false) {
+        if let Some(chooser) = &mut app.chooser {
             chooser.overwrite_confirm = None;
         }
-        None => {
-            if !frame.place_is_open(CHOOSER_OVERWRITE_MODAL) {
-                let Some(chooser) = &mut app.chooser else {
-                    return;
-                };
-                chooser.overwrite_confirm = None;
-            }
-        }
+    } else if action == Some(true) {
+        let Some(chooser) = &mut app.chooser else {
+            return;
+        };
+        chooser.overwrite_confirm = None;
+        chooser.accept_paths(vec![target]);
+        optics_app::Application::quit();
     }
 }
 
@@ -620,7 +603,7 @@ pub(crate) fn trigger_accept(app: &mut UiApp) {
                     if let Some(chooser) = &mut app.chooser {
                         chooser.accept_paths(paths);
                     }
-                    optics_window::window_close();
+                    optics_app::Application::quit();
                 }
                 ChooserAcceptAction::Descend(name) => {
                     app.open_child(&name);
@@ -655,7 +638,7 @@ pub(crate) fn trigger_accept(app: &mut UiApp) {
                 chooser.overwrite_confirm = Some(target);
             } else {
                 chooser.accept_paths(vec![target]);
-                optics_window::window_close();
+                optics_app::Application::quit();
             }
         }
         FileChooserMode::SaveFiles => {
@@ -674,7 +657,7 @@ pub(crate) fn trigger_accept(app: &mut UiApp) {
             match chooser.request.finish_paths(vec![folder]) {
                 Ok(paths) => {
                     chooser.accept_paths(paths);
-                    optics_window::window_close();
+                    optics_app::Application::quit();
                 }
                 Err(e) => {
                     app.state.set_status(format!("Save error: {e}"));
@@ -708,9 +691,6 @@ pub fn run_chooser(
         state.set_file_filter(Some(filter));
     }
 
-    let result_holder = Arc::new(Mutex::new(None));
-    let result_clone = result_holder.clone();
-
     let mut app = UiApp::new(state).sync_navigation();
     app.chooser = Some(chooser_state);
 
@@ -733,40 +713,13 @@ pub fn run_chooser(
     let config = optics_app::Config::new(&window_title)?
         .app_id(&app_id)?
         .size(960, 640)
-        .devtools(crate::devtools_mode());
+        .client_side_decorations();
 
-    let app = std::rc::Rc::new(std::cell::RefCell::new(app));
-    let app_start = app.clone();
-    let app_build = app.clone();
-    let app_stop = app.clone();
-
-    optics_app::Application::builder(config)
-        .on_start(move |host: optics_app::StartHost| {
-            crate::device::set_device(host.optics_gfx_device().as_raw());
-            app_start.borrow_mut().start(&mut host.ui());
-            true
-        })
-        .on_stop(move |host: optics_app::StopHost| {
-            app_stop.borrow_mut().shutdown(&mut host.ui());
-            crate::device::clear_device();
-        })
-        .run(move |frame, input| {
-            let mut app = app_build.borrow_mut();
-            app.build(frame, input);
-            if let Some(chooser) = &app.chooser
-                && chooser.done
-                && chooser.result.is_some()
-            {
-                *result_clone.lock().unwrap() = chooser.result.clone();
-            }
-        })?;
-
-    let res = result_holder
-        .lock()
-        .unwrap()
-        .take()
-        .unwrap_or(FileChooserResponse::Cancelled);
-    Ok(res)
+    crate::run_browser(&mut app, config)?;
+    Ok(app
+        .chooser
+        .and_then(|chooser| chooser.result)
+        .unwrap_or(FileChooserResponse::Cancelled))
 }
 
 #[cfg(test)]
@@ -828,7 +781,7 @@ mod tests {
         }
 
         assert!(app.chooser.is_some());
-        assert!(!app.chooser.as_ref().unwrap().done);
+        assert!(app.chooser.as_ref().unwrap().result.is_none());
     }
 
     #[test]
@@ -913,7 +866,7 @@ mod tests {
             app.chooser.as_ref().unwrap().overwrite_confirm,
             Some(dir.join("a.txt"))
         );
-        assert!(!app.chooser.as_ref().unwrap().done);
+        assert!(app.chooser.as_ref().unwrap().result.is_none());
 
         // Escape dismisses the overwrite modal without cancelling the chooser
         let mut esc = optics_ui::Input::new((960.0, 640.0), 1.0 / 60.0);
@@ -921,7 +874,7 @@ mod tests {
         frame(&mut app, &mut ui, &esc);
 
         assert_eq!(app.chooser.as_ref().unwrap().overwrite_confirm, None);
-        assert!(!app.chooser.as_ref().unwrap().done);
+        assert!(app.chooser.as_ref().unwrap().result.is_none());
 
         // Another Escape cancels the chooser
         frame(&mut app, &mut ui, &esc);
@@ -951,6 +904,23 @@ mod tests {
             choices: Vec::new(),
             files: Vec::new(),
         }
+    }
+
+    #[test]
+    fn first_chooser_response_is_final() {
+        let request = open_request(FileChooserMode::OpenFile, false);
+        let mut accepted = ChooserState::new(request.clone());
+        accepted.accept_paths(vec!["/first".into()]);
+        accepted.cancel();
+        assert!(matches!(
+            accepted.result,
+            Some(FileChooserResponse::Selected { .. })
+        ));
+
+        let mut cancelled = ChooserState::new(request);
+        cancelled.cancel();
+        cancelled.accept_paths(vec!["/second".into()]);
+        assert_eq!(cancelled.result, Some(FileChooserResponse::Cancelled));
     }
 
     fn accepted_names(app: &UiApp) -> Vec<String> {
@@ -1202,10 +1172,9 @@ mod tests {
         )));
         frame(&mut app, &mut ui, &settle);
 
-        let cwd = app.state.cwd().to_string();
-        app.miller_clicked(&cwd, "a.txt", Some(1));
+        app.row_clicked(1, "a.txt");
         app.mods = optics_ui::mods::CTRL;
-        app.miller_clicked(&cwd, "b.txt", Some(2));
+        app.row_clicked(2, "b.txt");
         app.mods = 0;
 
         assert_eq!(app.state.selected_count(), 2);
@@ -1236,7 +1205,7 @@ mod tests {
             app.activation_token_requests, 0,
             "chooser must never launch a file on Miller Right arrow"
         );
-        assert!(!app.chooser.as_ref().unwrap().done);
+        assert!(app.chooser.as_ref().unwrap().result.is_none());
 
         // Select sub/ (row 0) and press Right: descends into sub/.
         app.state.select_visible(0);

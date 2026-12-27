@@ -15,5 +15,5 @@ It exists so three layers share one implementation of:
 The crate is deliberately **std-only**. The native-free CI lane builds it with
 `--no-default-features` on hosts that cannot build the Optics C stack.
 
-See [`docs/dev/testing.md`](../../docs/dev/testing.md) and
+See [`docs/dev/guides/testing.md`](../../docs/dev/guides/testing.md) and
 [`tests/README.md`](../../tests/README.md).

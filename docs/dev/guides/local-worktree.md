@@ -72,7 +72,7 @@ working directory, so each problem gets an isolated home:
 | `Cargo.toml` | Identical; `features = ["static"]` on native Optics deps | Identical |
 | Rust bindings | Pinned Optics Git tag | Patched to `../optics/crates/*` via `.cargo/config.toml` |
 | `Cargo.lock` | Canonical, committed | Locally rewritten by Cargo `[patch]`; never committed from `local` |
-| Cargo config | `.cargo/config.toml` absent (uses installed Optics) | Copied from [.cargo/optics-local.toml](../../.cargo/optics-local.toml) |
+| Cargo config | `.cargo/config.toml` absent (uses installed Optics) | Copied from [.cargo/optics-local.toml](../../../.cargo/optics-local.toml) |
 | Native discovery | System-installed Optics | Sibling `../optics` via `OPTICS_SOURCE_DIR` / `OPTICS_BUILD_DIR` |
 | Native linkage | Static `liboptics_*.a` (default `static` feature) | Shared `../optics/build/` via `[env] OPTICS_DYNAMIC = "1"` + rpath relay |
 | Target cache | Primary `target/` | Worktree-local `target/` |
@@ -178,7 +178,7 @@ native code, not in the tagged release, so fix and test it here
 (`meson test -C ../optics/build`) before restarting Arca. Debug Optics builds
 validate internal invariants (for example the retained store, ADR-0027) and
 abort with the broken invariant instead of hanging. For a frozen window see
-[Window Frozen](../how-to/troubleshoot-common-issues.md#window-frozen-no-response-at-all).
+[Window Frozen](../../how-to/troubleshoot-common-issues.md#window-frozen-no-response-at-all).
 
 ## 4. Feature-Level Promotion to `main`
 
@@ -259,7 +259,7 @@ lockfile on the next build.
 
 ## 6. Git Hook
 
-[.githooks/pre-commit](../../.githooks/pre-commit) is strictly read-only — it
+[.githooks/pre-commit](../../../.githooks/pre-commit) is strictly read-only — it
 never unstages files or mutates the Git index:
 
 - always refuses a staged `.cargo/config.toml`;
@@ -274,8 +274,8 @@ never unstages files or mutates the Git index:
 - [Setup](setup.md) — prerequisites and local troubleshooting.
 - [Distribution Packaging](packaging.md) — vendoring, install manifest, and
   link-gate verification.
-- [ADR-0024: Local Optics Source Patch and Read-Only Lockfile Guardrail](../adr/0024-local-optics-source-patch-and-readonly-lockfile-guardrail.md)
+- [ADR-0024: Local Optics Source Patch and Read-Only Lockfile Guardrail](../../adr/0024-local-optics-source-patch-and-readonly-lockfile-guardrail.md)
   — rationale for restoring co-versioned `[patch]` in `local` with a read-only
   hook.
-- [ADR-0018: Canonical Lockfile and Environment-Resolved Optics Checkout](../adr/0018-canonical-lockfile-and-environment-resolved-optics.md)
+- [ADR-0018: Canonical Lockfile and Environment-Resolved Optics Checkout](../../adr/0018-canonical-lockfile-and-environment-resolved-optics.md)
   — superseded experiment and lessons learned.

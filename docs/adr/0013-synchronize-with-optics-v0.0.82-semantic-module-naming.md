@@ -120,7 +120,7 @@ The `[INV-ARCH-02]` CI gate now rejects `optics-app*`, `optics-ui*`,
 `optics-window*`, `optics-gfx*`, `optics-text*`, `optics-material*`,
 `optics-svg*`, `optics-scene*`, `optics-motion`, and `optics`. Contributor,
 packaging, setup, testing, acceptance, how-to, and glossary pages name the
-semantic modules; `docs/dev/optics-migration.md` keeps the older codenames
+semantic modules; `docs/dev/internals/optics-migration.md` keeps the older codenames
 only in its historical evolution log.
 
 ---
@@ -192,8 +192,8 @@ only in its historical evolution log.
 - [ADR 0010: Synchronize with Optics v0.0.78](0010-synchronize-with-optics-v0.0.78-and-record-only-host-canvas.md)
 - [ADR 0011: Synchronize with Optics v0.0.79](0011-synchronize-with-optics-v0.0.79-and-unified-bindings.md)
 - [ADR 0012: Synchronize with Optics v0.0.80](0012-synchronize-with-optics-v0.0.80-and-aperture-shell.md)
-- [Optics Migration History](../dev/optics-migration.md)
-- [Local Worktree](../dev/local-worktree.md)
+- [Optics Migration History](../dev/internals/optics-migration.md)
+- [Local Worktree](../dev/guides/local-worktree.md)
 - Optics ADR-0169: Root `crates/` Layout and Shared Build Helper
 - Optics ADR-0170: Semantic Module Naming and the `optics_` Namespace
 - Optics ADR-0172: Zero-Stutter Public API and Clean window vs. app Runtime Boundary

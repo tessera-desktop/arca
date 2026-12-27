@@ -6,9 +6,12 @@
 //! - RFC-compliant `.trashinfo` metadata generation and parsing
 //! - Trash enumeration, item restoration, single-item deletion, and trash emptying.
 
+use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fs;
-use std::io;
-use std::os::unix::fs::MetadataExt;
+use std::io::{self, Read};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirEntryExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::base::{data_home, home_dir};
@@ -63,6 +66,13 @@ pub fn is_trash_files_dir(path: &Path) -> bool {
         .and_then(|name| name.to_str())
         .unwrap_or("");
     root_name == "Trash" || root_name.starts_with(".Trash-")
+}
+
+/// The per-user top-level Trash name used by `trash_root_for`.
+pub fn is_user_mount_trash(root: &Path) -> bool {
+    root.file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|s| s == format!(".Trash-{}", getuid()))
 }
 
 /// Determine the appropriate trash directory for `path` according to XDG Trash Spec v1.0.
@@ -213,17 +223,26 @@ pub fn list_trash_in_root(root: &Path) -> io::Result<Vec<TrashItem>> {
         let Some(stem) = info_path.file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
-        let file_path = files_dir.join(stem);
-        if !file_path.exists() {
+        if matches!(stem, "." | "..") || !entry.file_type().is_ok_and(|t| t.is_file()) {
             continue;
         }
+        let file_path = files_dir.join(stem);
+        let Ok(meta) = fs::symlink_metadata(&file_path) else {
+            continue;
+        };
 
         if let Ok(content) = fs::read_to_string(&info_path)
             && let Some((orig_path, date)) = parse_trashinfo(&content)
         {
-            let meta = fs::symlink_metadata(&file_path).ok();
-            let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
-            let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+            let orig_path = if orig_path.is_absolute() {
+                orig_path
+            } else if let Some(parent) = root.parent() {
+                parent.join(orig_path)
+            } else {
+                continue;
+            };
+            let is_dir = meta.is_dir();
+            let size = meta.len();
             let original_name = orig_path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -278,43 +297,269 @@ pub fn restore_trash_item(item: &TrashItem) -> io::Result<PathBuf> {
 
 /// Permanently delete a single item from the trash.
 pub fn purge_trash_item(item: &TrashItem) -> io::Result<()> {
-    if item.is_dir {
+    if fs::symlink_metadata(&item.file_path)?.is_dir() {
         fs::remove_dir_all(&item.file_path)?;
     } else {
         fs::remove_file(&item.file_path)?;
     }
-    fs::remove_file(&item.info_path).ok();
-    Ok(())
+    fs::remove_file(&item.info_path)
 }
 
 /// Empty the entire home trash.
 pub fn empty_trash() -> io::Result<usize> {
-    let items = list_trash()?;
-    let count = items.len();
-    for item in items {
-        purge_trash_item(&item).ok();
+    empty_trash_in_root(&home_trash_root())
+}
+
+/// Remove all valid payload/metadata pairs in this home trash. Continue on
+/// individual errors and report the number of successful and failed pairs.
+pub fn empty_trash_in_root(root: &Path) -> io::Result<usize> {
+    Purge::All.run(root, |_| {})
+}
+
+/// Only exact file names from the listing can match. An empty selection is
+/// always a no-op, including when the trash directory is unavailable.
+pub fn purge_trash_ids_in_root(root: &Path, ids: &[String]) -> io::Result<usize> {
+    Purge::Selected(ids).run(root, |_| {})
+}
+
+/// The selection is explicit so an empty selection never means "all".
+pub enum Purge<'a> {
+    All,
+    Selected(&'a [String]),
+}
+
+impl Purge<'_> {
+    /// Report each removed payload, even if a later deletion fails. Callers
+    /// can then retire only the Undo records that no longer have a file.
+    pub fn run(&self, root: &Path, removed: impl FnMut(&OsStr)) -> io::Result<usize> {
+        let selected = match self {
+            Self::All => None,
+            Self::Selected([]) => return Ok(0),
+            Self::Selected(ids) => Some(ids.iter().map(OsStr::new).collect()),
+        };
+        purge_in_root(root, selected.as_ref(), removed)
     }
-    Ok(count)
+}
+
+// Pin directories and metadata by Linux file descriptor. O_PATH opens even
+// FIFOs and devices without invoking their drivers. With O_NOFOLLOW a link
+// yields a handle to the link itself, so the type check rejects it.
+fn pin(path: &Path) -> io::Result<fs::File> {
+    const O_PATH: i32 = if cfg!(any(target_arch = "sparc", target_arch = "sparc64")) {
+        0x1000000
+    } else {
+        0x200000
+    };
+    const O_NOFOLLOW: i32 = if cfg!(any(
+        target_arch = "arm",
+        target_arch = "aarch64",
+        target_arch = "powerpc",
+        target_arch = "powerpc64",
+        target_arch = "m68k"
+    )) {
+        0x8000
+    } else {
+        0x20000
+    };
+    fs::File::options()
+        .read(true)
+        .custom_flags(O_PATH | O_NOFOLLOW)
+        .open(path)
+}
+
+fn pin_directory(path: &Path) -> io::Result<fs::File> {
+    let directory = pin(path)?;
+    if !directory.metadata()?.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected a real Trash directory",
+        ));
+    }
+    Ok(directory)
+}
+
+fn fd_path(file: &fs::File) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
+fn purge_in_root(
+    root: &Path,
+    selected: Option<&HashSet<&OsStr>>,
+    mut removed: impl FnMut(&OsStr),
+) -> io::Result<usize> {
+    // XDG_DATA_HOME itself may be reached through symlinks. Pin Trash
+    // and the directories below it, leaving the user's base path alone.
+    let root = match pin_directory(root) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        result => result?,
+    };
+    // A missing /proc mount must not be mistaken for an empty bin.
+    fs::metadata(fd_path(&root))?;
+    let files = match pin_directory(&fd_path(&root).join("files")) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        result => result?,
+    };
+    let info = pin_directory(&fd_path(&root).join("info"));
+    let mut deleted = 0;
+    let mut failed = 0;
+    let mut first = None;
+    // Enumerate payloads. Never derive a deletion path from an untrusted
+    // .trashinfo stem (which may be "." or "..") or the record's Path field.
+    for entry in fs::read_dir(fd_path(&files))? {
+        let result = entry.and_then(|entry| {
+            let name = entry.file_name();
+            if selected.is_some_and(|ids| !ids.contains(name.as_os_str())) {
+                return Ok(false);
+            }
+            let result = match &info {
+                Ok(info) => purge_pair(&entry, info, || removed(&name)),
+                Err(e) => Err(io::Error::new(
+                    e.kind(),
+                    format!("cannot access .trashinfo directory: {e}"),
+                )),
+            };
+            result
+                .map(|()| true)
+                .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", name.to_string_lossy())))
+        });
+        match result {
+            Ok(true) => deleted += 1,
+            Ok(false) => {}
+            Err(error) => {
+                failed += 1;
+                first.get_or_insert(error);
+            }
+        }
+    }
+    if let Some(error) = first {
+        return Err(io::Error::new(
+            error.kind(),
+            format!("{deleted} deleted, {failed} failed — {error}"),
+        ));
+    }
+    Ok(deleted)
+}
+
+fn purge_pair(entry: &fs::DirEntry, info: &fs::File, removed: impl FnOnce()) -> io::Result<()> {
+    let mut name = entry.file_name();
+    name.push(".trashinfo");
+    let record = fd_path(info).join(name);
+    let handle = pin(&record)
+        .map_err(|e| io::Error::new(e.kind(), format!("cannot open .trashinfo: {e}")))?;
+    let meta = handle.metadata()?;
+    const MAX_RECORD: u64 = 64 * 1024;
+    let mut contents = String::new();
+    if !meta.is_file()
+        || meta.len() > MAX_RECORD
+        || fs::File::open(fd_path(&handle))?
+            .take(MAX_RECORD + 1)
+            .read_to_string(&mut contents)?
+            > MAX_RECORD as usize
+        || !valid_record(&contents)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid .trashinfo",
+        ));
+    }
+    let payload = entry.path();
+    let current = fs::symlink_metadata(&payload)?;
+    if current.ino() != entry.ino() {
+        return Err(io::Error::other("Trash item changed during deletion"));
+    }
+    if current.is_dir() {
+        fs::remove_dir_all(payload)?;
+    } else {
+        // Includes dangling links. The target is never opened.
+        fs::remove_file(payload)?;
+    }
+    removed();
+    // A new item could reuse this name once its payload has disappeared.
+    let latest = fs::symlink_metadata(&record).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("payload deleted but cannot verify .trashinfo: {e}"),
+        )
+    })?;
+    if latest.ino() != meta.ino() || latest.dev() != meta.dev() {
+        return Err(io::Error::other("payload deleted but .trashinfo changed"));
+    }
+    fs::remove_file(record).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("payload deleted but cannot remove .trashinfo: {e}"),
+        )
+    })
+}
+
+fn valid_record(content: &str) -> bool {
+    parse_trashinfo(content).is_some_and(|(_, date)| valid_date(&date))
+}
+
+fn valid_date(date: &str) -> bool {
+    if date.len() != 19
+        || !date.bytes().zip(b"0000-00-00T00:00:00").all(|(b, &mask)| {
+            if mask == b'0' {
+                b.is_ascii_digit()
+            } else {
+                b == mask
+            }
+        })
+    {
+        return false;
+    }
+    let year = date[..4].parse::<u32>().unwrap_or(0);
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    let days = match &date[5..7] {
+        "02" => {
+            if leap {
+                "29"
+            } else {
+                "28"
+            }
+        }
+        "04" | "06" | "09" | "11" => "30",
+        _ => "31",
+    };
+    ("01"..="12").contains(&&date[5..7])
+        && ("01"..=days).contains(&&date[8..10])
+        && &date[11..13] <= "23"
+        && &date[14..16] <= "59"
+        && &date[17..19] <= "59"
 }
 
 fn parse_trashinfo(content: &str) -> Option<(PathBuf, String)> {
     let mut path = None;
     let mut date = None;
 
-    for line in content.lines() {
-        let line = line.trim();
-        if let Some(encoded) = line.strip_prefix("Path=") {
+    let mut lines = content.lines();
+    if lines.next() != Some("[Trash Info]") {
+        return None;
+    }
+    // The Trash spec uses the first occurrence of each key and ignores
+    // all other lines. A relative path is rooted beside the Trash directory.
+    for line in lines {
+        if path.is_none()
+            && let Some(encoded) = line.strip_prefix("Path=")
+        {
             let decoded = percent_decode(encoded)?;
-            path = Some(PathBuf::from(decoded));
-        } else if let Some(d) = line.strip_prefix("DeletionDate=") {
-            date = Some(d.to_string());
+            let original = PathBuf::from(decoded);
+            if original.file_name().is_none()
+                || original.as_os_str().as_encoded_bytes().contains(&0)
+                || original
+                    .components()
+                    .any(|c| c == std::path::Component::ParentDir)
+            {
+                return None;
+            }
+            path = Some(original);
+        } else if date.is_none()
+            && let Some(d) = line.strip_prefix("DeletionDate=")
+        {
+            date = Some(d.to_owned());
         }
     }
-
-    match (path, date) {
-        (Some(p), Some(d)) => Some((p, d)),
-        _ => None,
-    }
+    Some((path?, date?))
 }
 
 fn unique_trash_name(files_dir: &Path, name: &str) -> String {
@@ -370,11 +615,9 @@ fn percent_decode(s: &str) -> Option<String> {
     let chars = s.as_bytes();
     let mut i = 0;
     while i < chars.len() {
-        if chars[i] == b'%'
-            && i + 2 < chars.len()
-            && let Ok(byte) =
-                u8::from_str_radix(std::str::from_utf8(&chars[i + 1..i + 3]).unwrap_or(""), 16)
-        {
+        if chars[i] == b'%' {
+            let digits = chars.get(i + 1..i + 3)?;
+            let byte = u8::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()?;
             bytes.push(byte);
             i += 3;
             continue;
@@ -457,6 +700,139 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::symlink;
+
+    fn scratch_trash(test: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "arca-xdg-trash-{test}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        fs::create_dir(dir.join("info")).unwrap();
+        fs::create_dir(dir.join("files")).unwrap();
+        dir
+    }
+
+    const RECORD: &str = "[Trash Info]\nPath=/original/item\nDeletionDate=2024-02-29T01:02:03\n";
+
+    #[test]
+    fn empty_removes_pairs_including_directories_and_dangling_links() {
+        let root = scratch_trash("pairs");
+        let outside = root.join("unrelated");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("keep"), b"untouched").unwrap();
+        fs::create_dir(root.join("files/folder")).unwrap();
+        fs::write(root.join("files/folder/nested"), b"x").unwrap();
+        symlink(&outside, root.join("files/folder/external")).unwrap();
+        symlink(&outside, root.join("files/link")).unwrap();
+        symlink(outside.join("absent"), root.join("files/broken")).unwrap();
+        fs::write(root.join("files/.hidden"), b"data").unwrap();
+        for id in ["folder", "link", "broken", ".hidden", "orphan", ".", ".."] {
+            fs::write(root.join(format!("info/{id}.trashinfo")), RECORD).unwrap();
+        }
+        assert_eq!(list_trash_in_root(&root).unwrap().len(), 4);
+        assert_eq!(empty_trash_in_root(&root).unwrap(), 4);
+        assert_eq!(fs::read_dir(root.join("files")).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(root.join("info")).unwrap().count(), 3);
+        assert_eq!(fs::read(outside.join("keep")).unwrap(), b"untouched");
+        assert_eq!(empty_trash_in_root(&root).unwrap(), 0);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn invalid_or_unpaired_payloads_are_retained_and_reported() {
+        let root = scratch_trash("invalid");
+        for name in [
+            "ok",
+            "missing",
+            "malformed",
+            "linked",
+            "bad-date",
+            "relative",
+        ] {
+            fs::write(root.join("files").join(name), b"data").unwrap();
+        }
+        fs::write(root.join("info/ok.trashinfo"), RECORD).unwrap();
+        fs::write(root.join("info/malformed.trashinfo"), "bad").unwrap();
+        fs::write(
+            root.join("info/bad-date.trashinfo"),
+            RECORD.replace("02-29", "02-31"),
+        )
+        .unwrap();
+        fs::write(
+            root.join("info/relative.trashinfo"),
+            RECORD.replace("/original", ".."),
+        )
+        .unwrap();
+        fs::write(root.join("record"), RECORD).unwrap();
+        symlink(root.join("record"), root.join("info/linked.trashinfo")).unwrap();
+        let error = empty_trash_in_root(&root).unwrap_err();
+        assert!(error.to_string().contains("1 deleted, 5 failed"), "{error}");
+        assert!(!root.join("files/ok").exists());
+        assert!(!root.join("info/ok.trashinfo").exists());
+        assert_eq!(fs::read_dir(root.join("files")).unwrap().count(), 5);
+        assert_eq!(fs::read_dir(root.join("info")).unwrap().count(), 4);
+        assert_eq!(fs::read_to_string(root.join("record")).unwrap(), RECORD);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn selected_ids_are_exact_names_and_an_empty_slice_is_harmless() {
+        let root = scratch_trash("selection");
+        for id in ["one", "two"] {
+            fs::write(root.join("files").join(id), b"x").unwrap();
+            fs::write(root.join(format!("info/{id}.trashinfo")), RECORD).unwrap();
+        }
+        assert_eq!(purge_trash_ids_in_root(&root, &[]).unwrap(), 0);
+        let ids = ["one", "one", "files/two", "../files/two", "..", "."].map(String::from);
+        assert_eq!(purge_trash_ids_in_root(&root, &ids).unwrap(), 1);
+        assert!(!root.join("files/one").exists());
+        assert!(root.join("files/two").is_file());
+        assert!(root.join("info/two.trashinfo").is_file());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn redirected_trash_directories_are_never_followed() {
+        let root = scratch_trash("redirect");
+        fs::write(root.join("files/keep"), b"x").unwrap();
+        fs::write(root.join("info/keep.trashinfo"), RECORD).unwrap();
+        symlink(&root, root.join("alias")).unwrap();
+        assert!(empty_trash_in_root(&root.join("alias")).is_err());
+        for sub in ["info", "files"] {
+            let link = root.join(sub);
+            let other = root.join("other");
+            fs::rename(&link, &other).unwrap();
+            symlink(&other, &link).unwrap();
+            assert!(empty_trash_in_root(&root).is_err());
+            fs::remove_file(&link).unwrap();
+            fs::rename(&other, &link).unwrap();
+        }
+        assert!(root.join("files/keep").exists());
+        assert!(root.join("info/keep.trashinfo").exists());
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(empty_trash_in_root(&root).unwrap(), 0);
+    }
+
+    #[test]
+    fn relative_paths_and_duplicate_keys_follow_the_trash_spec() {
+        let root = scratch_trash("relative");
+        fs::write(root.join("files/one"), b"one").unwrap();
+        fs::write(root.join("info/one.trashinfo"),
+            "[Trash Info]\nPath=dir/file%20name\nExtra=ignored\nPath=/wrong\nDeletionDate=2024-02-29T01:02:03\nDeletionDate=ignored\n"
+        ).unwrap();
+        let item = list_trash_in_root(&root).unwrap().pop().unwrap();
+        assert_eq!(
+            item.original_path,
+            root.parent().unwrap().join("dir/file name")
+        );
+        assert_eq!(empty_trash_in_root(&root).unwrap(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn test_trash_roundtrip() {

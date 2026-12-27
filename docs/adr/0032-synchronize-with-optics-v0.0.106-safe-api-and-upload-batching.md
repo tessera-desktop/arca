@@ -156,6 +156,6 @@ without shims:
 ## Links
 
 - [Synchronize with Optics v0.0.96](0031-synchronize-with-optics-v0.0.96-devtools-and-append-only-uploads.md)
-- [Optics Migration History](../dev/optics-migration.md)
-- [Local Worktree](../dev/local-worktree.md)
+- [Optics Migration History](../dev/internals/optics-migration.md)
+- [Local Worktree](../dev/guides/local-worktree.md)
 - [Subsystem Blueprint](../dev/subsystems.md)

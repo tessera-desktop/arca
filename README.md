@@ -20,7 +20,7 @@ Arca is a fast file manager for Wayland and a companion application for the Tess
 - **Three View Modalities** — Responsive icon grid, detailed sortable list, and cascading Miller columns; large folders stay fluid and memory-bounded thanks to strictly virtualized row allocation.
 - **Off-Thread Thumbnails** — High-performance image and album art (FLAC/MP3) thumbnail extraction cached according to the FreeDesktop thumbnail standard; rendered via GPU textures.
 - **Multi-Tab Workspace** — Independent location, history, selection, and filter states across tabs with drag-and-drop reordering (`Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`, `Ctrl+1..9`).
-- **Quick Look Inspection** — Press `Space` for an animated preview modal (text excerpts, image dimensions and artwork, embedded album art) with Optics' spring easing (`optics_ui::motion`); dismiss with `Space`, `Esc`, or a click outside.
+- **Quick Look** — Press `Space` to play audio on its icon or inspect images, text and folder details in a movable Arca window. Click the playback control to pause or resume. Press `Space` or `Esc` to stop.
 - **Safe File Operations** — Open with default application, new folder creation (`Ctrl+Shift+N`) with automatic collision resolution, safe inline rename (`Ctrl+E`/`F2`) that never clobbers, FreeDesktop-compliant trash/restore/purge (`Del`/`Shift+Del`), copy/cut/paste (`Ctrl+C/X/V`) honouring `text/uri-list` and `x-special/gnome-copied-files`, drag-and-drop within the app and to/from other applications, multi-step undo/redo, and context menus. Large transfers run on a background worker with progress in the status bar.
 - **XDG Desktop Portal File Chooser** — Native portal file chooser (`arca --chooser-prompt`) speaking Atrium FileChooser contract v1, supporting `OpenFile`, `SaveFile`, `SaveFiles`, `OpenDirectory`, multi-select, glob/MIME filters, custom choice controls, and overwrite warnings; the response is validated against the request before it is emitted. Also usable as a standalone CLI picker (`--choose-file`, `--choose-files`, `--choose-dir`, `--choose-dirs`, `--save-file`).
 - **Adaptive Theming** — Follows system light/dark preference live, with toolbar appearance settings supporting System / Light / Dark modes.
@@ -33,7 +33,7 @@ Arca is a fast file manager for Wayland and a companion application for the Tess
 
 ### 1. Build
 
-Arca links the Optics C libraries (`optics-app` / `optics-window` / `optics-ui` / `optics-gfx`) through their official Rust bindings. The workspace enables Optics's `static` Cargo feature by default so canonical and release builds embed Optics automatically; pass `OPTICS_DYNAMIC=1` (as local development worktrees do) to link the shared objects instead. The system Vulkan loader, Wayland client, and font stack always stay dynamic:
+Arca links the Optics C libraries (`optics-app` / `optics-window` / `optics-ui` / `optics-gfx`) through their official Rust bindings. The workspace enables Optics's `static` Cargo feature by default so canonical and release builds embed Optics automatically; pass `OPTICS_DYNAMIC=1` (as local development worktrees do) to link the shared objects instead. Linux builds require ALSA development files (`alsa-lib` or `libasound2-dev`). ALSA, the Vulkan loader, the Wayland client and the font stack stay dynamically linked.
 
 ```bash
 cargo build --release
@@ -97,7 +97,7 @@ printf '%s\n' '{"version":1,"request":{"mode":"open_file","app_id":"io.arca.Test
 | `↑` / `↓` | Move selection up / down |
 | `←` / `→` | Traverse across grid / navigate Miller columns |
 | `Enter` | Open selected directory or execute file |
-| `Space` | Toggle animated Quick Look preview |
+| `Space` | Toggle built-in Quick Look |
 | `Backspace` / `Alt+↑` | Navigate to parent directory |
 | `Alt+←` / `Alt+→` | Step back / forward in browsing history |
 | `Ctrl+L` | Focus editable location bar |
@@ -122,7 +122,7 @@ Arca is organized as a concentric Cargo workspace across four distinct layers:
 | Crate | Layer | Role & Subsystem Boundaries |
 | :--- | :--- | :--- |
 | **`crates/arca`** | Entrypoint | Thin host binary: CLI argument parsing, standalone picker dispatch, Wayland event loop, portal prompter lifecycle. |
-| **`crates/arca-ui`** | Presentation | View/presentation layer on Optics (`optics-app`/`optics-ui`/`optics-window`/`optics-gfx`): virtualized listing views, tabs, animated Quick Look, 1 MiB frame arena budget. |
+| **`crates/arca-ui`** | Presentation | View/presentation layer on Optics (`optics-app`/`optics-ui`/`optics-window`/`optics-gfx`): virtualized listing views, tabs, a Quick Look window, 1 MiB frame arena budget. |
 | **`crates/arca-engine`** | Domain Engine | Domain business logic: directory model, navigation history, bookmarks, safe file ops, configuration, thumbnail cache. Headless & zero GUI dependencies. |
 | **`crates/arca-xdg`** | Specifications | Pure standard library (`std` only): Base Dirs, User Dirs, RFC 8089 URIs, Shared MIME-info, Desktop Entries, `mimeapps.list`, Trash v1.0, RFC 1321 MD5. |
 
@@ -140,3 +140,5 @@ Arca is organized as a concentric Cargo workspace across four distinct layers:
 - **[Subsystem Architecture Blueprint](docs/dev/subsystems.md)**: Living blueprint of workspace topology, crate boundaries, and invariant matrix.
 - **[Engineering Standards](docs/dev/standards/README.md)**: Authoritative standards suite for architecture, invariants, ADRs, and workflows.
 - **[Architectural Decision Records (ADR)](docs/adr/index.md)**: Immutable technical decisions, trade-offs, and negative knowledge.
+
+[Project governance](docs/governance.md)

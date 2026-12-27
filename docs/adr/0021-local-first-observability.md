@@ -14,7 +14,7 @@ negative_knowledge: false
 - Date: 2026-11-25
 - Deciders: Arca Architecture Working Group
 - References: [Observability Reference](../reference/observability.md),
-  [Interaction Latency](../dev/interaction-latency.md),
+  [Interaction Latency](../dev/internals/interaction-latency.md),
   [ADR-0020](0020-asynchronous-directory-navigation.md)
 
 ---

@@ -51,6 +51,7 @@ pkg-config --variable=libdir optics-ui     # must contain liboptics_ui.a
 ```
 
 The system package must also provide:
+- ALSA development headers and `libasound` for audio playback
 - `wayland-client` (>= 1.22)
 - `vulkan-loader` (Vulkan 1.3+ loader and ICD drivers: Mesa RADV, ANV, or proprietary)
 - `xkbcommon` (>= 1.5.0)
@@ -174,7 +175,7 @@ Exec=arca %U
 Icon=arca
 Terminal=false
 Categories=System;FileTools;FileManager;Core;
-MimeType=inode/directory;x-scheme-handler/file;
+MimeType=inode/directory;
 StartupNotify=true
 StartupWMClass=io.arca.Arca
 Keywords=files;folders;directory;manager;explore;
@@ -222,13 +223,13 @@ and standard output), requiring zero external D-Bus daemon registration.
 ```bash
 # Maintainer: Ming Li <me@hihusky.com>
 pkgname=arca
-pkgver=0.2.20
+pkgver=0.2.21
 pkgrel=1
 pkgdesc="A fast file manager for Wayland, built on the optics stack"
 arch=('x86_64' 'aarch64')
 url="https://github.com/atrium-desktop/arca"
 license=('MIT')
-depends=('wayland' 'vulkan-icd-loader' 'libxkbcommon' 'fontconfig' 'freetype2' 'harfbuzz' 'fribidi')
+depends=('alsa-lib' 'wayland' 'vulkan-icd-loader' 'libxkbcommon' 'fontconfig' 'freetype2' 'harfbuzz' 'fribidi')
 makedepends=('cargo' 'pkg-config' 'optics' 'binutils')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
 sha256sums=('SKIP')
@@ -290,7 +291,7 @@ override_dh_auto_install:
 
 ```spec
 Name:           arca
-Version:        0.2.20
+Version:        0.2.21
 Release:        1%{?dist}
 Summary:        A fast file manager for Wayland, built on the optics stack
 License:        MIT
@@ -348,6 +349,10 @@ install -Dm644 assets/arca.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/ap
 
 ### Flatpak Manifest (`org.tessera.Arca.json` snippet)
 
+This excerpt assumes a build environment with Meson 1.8+, C23 `#embed`,
+`slangc` for the Optics Git checkout and vendored Cargo sources for offline
+builds. Include these in the SDK or stage them in earlier modules.
+
 ```json
 {
   "app-id": "org.tessera.Arca",
@@ -380,7 +385,7 @@ install -Dm644 assets/arca.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/ap
         {
           "type": "git",
           "url": "https://github.com/ming2k/optics.git",
-          "tag": "v0.0.106"
+          "tag": "v0.0.131"
         }
       ]
     },

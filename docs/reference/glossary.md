@@ -39,9 +39,8 @@ A standalone user-interface process executed by a desktop portal daemon to handl
 file or credential selection on behalf of sandboxed client applications.
 
 ### Quick Look
-An on-demand modal overlay (`Space`) that inspects and displays previews of selected
-files (metadata, thumbnails, audio tags, line previews) without launching external
-applications.
+Press `Space` for built-in file previews. Music plays on its icon. Images, text
+and folder details appear in a card inside the browser.
 
 ### Virtualized Viewport
 A rendering technique in `arca-ui` where only file rows physically visible within

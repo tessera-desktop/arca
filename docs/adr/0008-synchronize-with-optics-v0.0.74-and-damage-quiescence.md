@@ -76,7 +76,7 @@ Arca integrates `Frame::textedit_set_selection` and `Frame::textfield_set_caret`
 - **Inline Rename (`F2` / Context Menu)**: Pre-selects the filename stem (excluding the file extension) for regular files, preserving standard extensions from accidental clobbering while selecting the entire label for folders.
 
 ### 4. Build & Run Documentation Consolidation
-Conforming to Optics ADR-0125 and sibling project conventions, `manual-testing.md` is consolidated into `docs/dev/build-and-run.md`, covering compilation, sandbox isolation, standalone picker, portal prompter, and headless testing.
+Conforming to Optics ADR-0125 and sibling project conventions, `manual-testing.md` is consolidated into `docs/dev/guides/build-and-run.md`, covering compilation, sandbox isolation, standalone picker, portal prompter, and headless testing.
 
 ---
 

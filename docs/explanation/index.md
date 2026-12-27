@@ -13,3 +13,4 @@ architectural boundaries, and underlying mechanisms.
   metadata extraction.
 - [Portal Chooser Architecture and Isolation](portal-chooser-design.md) — Why
   Arca functions as an isolated, transient prompter process for XDG Desktop Portal.
+- [Arca 桌面界面重构提案](ui-ux-redesign.zh-CN.md) — Original design proposal and acceptance targets in Chinese.

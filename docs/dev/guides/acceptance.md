@@ -39,18 +39,29 @@ interfaces on Wayland?**
 
 ---
 
+## Visual review
+
+Check the [UI design guide](../internals/design.md) in both Light and Dark modes.
+
+- Open a single tab at 1040 px wide. Check the darker sidebar, lighter path
+  and uninterrupted toolbar edge. Open a second tab and close it again.
+- Hover a sidebar place and the blank end of the path. Only the sidebar row
+  should gain a background. Click the path to edit it and check keyboard focus.
+- Resize the sidebar, narrow the window below 720 px, then widen it again.
+  Check that the drawer gives way to the previous sidebar width.
+- In Grid, compare plain folders with folders named Music, Pictures and
+  Videos. Check the space above and below each mark at 1× and 2× scale.
+
 ## Core User Journeys
 
 ### Journey 1: Directory Browsing and View Switching
 
 #### Steps
 1. Launch `arca ~/Pictures`.
-2. Inspect the file listing. Click the **Grid** button on the toolbar (or verify
-   thumbnail view).
-3. Switch to **List** view using the toolbar button. Verify sort columns (Name,
-   Size, Modified).
+2. Open the gear menu and choose **Grid**. Inspect the file listing.
+3. Choose **List** from the same menu. Verify the Name, Size and Modified columns.
 4. Click the **Name** header to toggle ascending/descending order.
-5. Switch to **Miller** columns view. Press `Right Arrow` to expand a subdirectory
+5. Choose **Columns** from the gear menu for Miller view. Press `Right Arrow` to expand a subdirectory
    and `Left Arrow` to navigate back up.
 6. Press `Ctrl+H` to toggle visibility of hidden dotfiles.
 
@@ -92,21 +103,39 @@ interfaces on Wayland?**
 ### Journey 3: Quick Look Inspection
 
 #### Steps
-1. Navigate to a folder containing a `.png` image, a `.flac` or `.mp3` audio file,
-   and a text file.
-2. Select the image and press `Space`.
-3. Quick Look popup opens, displaying image resolution, file size, and decoded thumbnail.
-4. Press `Down Arrow` to select the audio file.
-5. Quick Look updates, displaying track metadata (artist, title) and embedded cover art.
-6. Press `Down Arrow` to select the text file. Quick Look displays text preview.
-7. Press `Space` or click outside to dismiss Quick Look.
+1. Prepare a scratch directory with a folder, a named pipe `01-pipe` with
+   no writer, a PNG `02-image.png`, a long text file `03-note.txt` and a
+   playable audio file `04-song.mp3`. Add a portrait photo `05-portrait.jpg`
+   and a landscape photo `06-landscape.jpg`. Sort by name in ascending order.
+2. Select the PNG and press `Space`. Check that the image is centred and
+   keeps its aspect ratio. The title bar shows a single line of filename
+   text, the circled **i** and window controls. No details sidebar or footer
+   should occupy the preview. Open a portrait photo and a landscape photo
+   separately, closing the preview in between. In floating mode the opening
+   size should follow each image's proportions. Return to the PNG.
+3. Drag Quick Look by its title bar. Test at 320 × 240 and 800 × 560 logical
+   pixels. At each size, click **File information** to check the full path,
+   dimensions and file size. The image should keep its size and position.
+   Press `I` to hide the overlay, then `I` again to show it.
+4. Press `Esc` once. Only the overlay closes. Select the text file in the
+   browser and scroll the excerpt in the same preview window. Check that the
+   window keeps your chosen size and **File information** describes the text file.
+5. Close the overlay and select the folder in the browser. Check that its
+   item count appears directly. Press `Right` to preview the named pipe.
+   Its type should appear without waiting for a writer.
+6. With the preview focused, press `I`, then `Space`. The preview closes
+   immediately and the browser keeps its selection. Reopen the preview and
+   verify that `Esc` closes it when the overlay is hidden.
+7. Select the audio file and press `Space`. Check the inline progress ring,
+   pause and resume playback, then stop with `Space`.
 
 #### Expected Outcome
-- Quick Look appears smoothly, extracts preview information off-thread, and caches thumbnails.
+- The preview follows the selection and closes when the browser exits.
+- Audio plays on the icon without a second window.
 
 #### Pass / Fail Criteria
 - **Pass**: Previews load within 200ms; UI remains completely responsive during decoding.
-- **Fail**: UI freezes during thumbnail decoding, or popup fails to dismiss.
+- **Fail**: UI freezes during image decoding, or the preview fails to dismiss.
 
 ---
 

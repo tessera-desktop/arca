@@ -87,11 +87,16 @@ network mount or a very large directory could therefore block a frame.
 
 **Fixed:** the interactive window uses the asynchronous navigation API
 (`begin_navigate` / `poll_navigation`). Each request owns a named worker; a
-newer request drops the older receiver, so only the last navigation can publish
-and a hung mount cannot block navigation to another directory. The old listing
-stays interactive with a "Loading …" status until the worker publishes. The
-synchronous API remains for the CLI, chooser, and deterministic tests, and a
-synchronous call cancels any pending request.
+newer request drops the older receiver and stops its scan between entries.
+The sidebar and breadcrumbs show the active tab's pending destination while
+the file pane hides the previous listing. Back or Escape cancels a pending
+folder open. History and the working directory change only after a successful
+read. The CLI, chooser and deterministic tests retain the synchronous API.
+
+Directory reads reuse the file type from the directory scan. The XDG MIME
+database indexes common suffixes in weighted order and checks special globs
+before accepting a lower-priority match. Name sorting folds each name once.
+Only visible cards request album art or image thumbnails.
 
 **Residual:** when the active listing publishes, the Miller **parent** column
 is still read synchronously (one directory; up to three before ADR-0022, and the
@@ -176,7 +181,7 @@ inside one long frame invites while the pointer keeps moving. So a §2.1–2.5
 stall can escalate into this permanent one.
 
 **Detected:** the watchdog raises `frame_storm` (≥ 400 frames/s for 3 s,
-[ADR-0021](../adr/0021-local-first-observability.md)).
+[ADR-0021](../../adr/0021-local-first-observability.md)).
 **Residual:** the fix belongs in `optics-window`: treat `POLLHUP`/`POLLERR`
 on the display fd, or a negative `wl_display_dispatch_pending`, as a fatal
 disconnect and leave the run loop with an error.

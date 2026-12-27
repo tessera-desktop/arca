@@ -4,11 +4,12 @@
 //! forwards input events to it.
 
 mod app;
+mod audio;
 pub mod chooser;
 mod content;
-mod device;
 mod icons;
 pub mod ipc;
+mod layout;
 mod menus;
 mod preview;
 mod sidebar;
@@ -23,8 +24,16 @@ pub(crate) mod test_support;
 
 pub use app::UiApp;
 pub use chooser::run_chooser;
+pub use preview::run_preview_window;
 
 use arca_engine::state::AppState;
+
+/// Frame exposes named focus. Release it through the live UI context.
+fn clear_focus(frame: &mut optics_ui::Frame) {
+    // SAFETY: the temporary non-owning view ends before the exclusive
+    // frame borrow is used again, as in Optics' Frame::focus.
+    unsafe { optics_ui::Ui::borrow_raw(frame.as_raw()) }.clear_focus();
+}
 
 /// Runtime DevTools activation policy for every Arca surface (Optics ADR-0195).
 ///
@@ -48,35 +57,32 @@ pub fn run(state: AppState) -> Result<(), optics_app::RunError> {
     if ipc_server.is_none() {
         log::warn!(target: "arca_ui", "single-instance socket unavailable; paths will not be forwarded here");
     }
-    let app = std::rc::Rc::new(std::cell::RefCell::new(
-        UiApp::with_ipc(state, ipc_server).surface_alerts(),
-    ));
-    let app_start = app.clone();
-    let app_build = app.clone();
-    let app_stop = app.clone();
+    let mut app = UiApp::with_ipc(state, ipc_server).surface_alerts();
     let config = optics_app::Config::new("Arca")?
         .app_id("io.arca.Arca")?
         .size(1040, 700)
-        .devtools(devtools_mode());
-    let result = optics_app::Application::builder(config)
-        // Borrow the optics-window-owned device for thumbnail uploads and
-        // register the icon set on the window's ui context.
-        .on_start(move |host: optics_app::StartHost| {
-            device::set_device(host.optics_gfx_device().as_raw());
-            app_start.borrow_mut().start(&mut host.ui());
-            log::info!(target: "arca_ui", "window started");
-            true
-        })
-        // Cleanly release GPU textures and icons before the shell tears down
-        // the device and ui context (ADR-0045).
-        .on_stop(move |host: optics_app::StopHost| {
-            app_stop.borrow_mut().shutdown(&mut host.ui());
-            device::clear_device();
-        })
-        .run(move |frame, input| app_build.borrow_mut().build(frame, input));
+        .client_side_decorations();
+    let result = run_browser(&mut app, config);
     match &result {
         Ok(()) => log::info!(target: "arca_ui", "window closed"),
         Err(error) => log::error!(target: "arca_ui", "window failed: {error}"),
     }
     result
+}
+
+/// Both browser surfaces borrow the same app for the synchronous event loop.
+/// The caller can consume the chooser response after the stop hook runs.
+fn run_browser(app: &mut UiApp, config: optics_app::Config) -> Result<(), optics_app::RunError> {
+    app.preview.windowed = true;
+    let app = std::cell::RefCell::new(app);
+    optics_app::Application::builder(config.devtools(devtools_mode()))
+        .on_start(|host| {
+            let mut app = app.borrow_mut();
+            app.thumbs.device = host.try_optics_gfx_device();
+            app.thumbs.picture.device = host.try_optics_gfx_device();
+            app.start(&mut host.ui());
+            true
+        })
+        .on_stop(|host| app.borrow_mut().shutdown(&mut host.ui()))
+        .run(|frame, input| app.borrow_mut().build(frame, input))
 }

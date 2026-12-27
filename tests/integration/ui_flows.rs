@@ -169,8 +169,7 @@ fn settings_popup_toggles_without_desynchronising_frames() {
     let mut harness = Harness::new("settings");
     harness.settle_for(2);
 
-    // The gear is the right-most toolbar icon (toolbar starts below the 38 px
-    // tab strip; see `common::ui::TOOLBAR_GEAR`).
+    // The gear is just before the window controls (see `common::ui::TOOLBAR_GEAR`).
     for _ in 0..4 {
         harness.click(
             crate::common::ui::TOOLBAR_GEAR.0,

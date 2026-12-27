@@ -9,7 +9,7 @@ in Arca.
 
 | Shortcut | Context | Action |
 |----------|---------|--------|
-| `Esc` | Global | Dismiss the innermost layer: inline rename → focused text field → Quick Look → running transfer (cancels it) → chooser. |
+| `Esc` | Global | Dismiss one layer at a time. Menus, drawer, confirmations, editors and Quick Look take precedence over transfer cancellation and chooser dismissal. |
 | `Ctrl+R` / `F5` | Global | Refresh current directory listing from disk. |
 | `Ctrl+H` | Global | Toggle visibility of hidden files and folders. |
 | `Ctrl+Z` | Global | Undo the last reversible file operation. |
@@ -31,15 +31,17 @@ in Arca.
 | `Ctrl+Click` | Listing (Grid, List, active Miller column) | Toggle an individual item in the multi-selection (clamped to single-select in single-select choosers). |
 | `Shift+Click` | Listing (Grid, List, active Miller column) | Select contiguous range from the anchor to the clicked item. |
 | `Ctrl+Shift+Click` | Listing (Grid, List, active Miller column) | Add contiguous range from the anchor to the existing multi-selection without clearing earlier items. |
-| `Left Arrow` | Miller columns | Go to the parent directory; it moves into the centre column. |
-| `Right Arrow` | Miller columns | Enter the selected directory (it moves into the centre column); on a file, open it. |
+| `Left Arrow` | Miller columns | Go up and select the folder just left. |
+| `Right Arrow` | Miller columns | Enter the selected directory or open the file in browser mode. |
+| `Home` / `End` | Listing | Select the first or last visible entry. Hold Shift to extend the selection. |
+| `Esc` | Miller browser | Clear selection after other dismissals. |
 | `Enter` | Listing | Open selected directory or launch default application for file. |
 | `Backspace` | Listing | Navigate up to parent directory. |
 | `Alt+Up Arrow` | Listing | Navigate up to parent directory. |
 | `Alt+Left Arrow` | Global | Navigate backward in directory history. |
 | `Alt+Right Arrow` | Global | Navigate forward in directory history. |
-| `Ctrl+L` | Global | Focus location breadcrumb bar for path entry. |
-| `Ctrl+F` / `F3` | Global | Focus filter field to search visible files. |
+| `Ctrl+L` | Global | Select the full address. Tab completes the path and Enter navigates. |
+| `Ctrl+F` / `F3` | Global | Show and focus the current directory filter. Esc leaves the filter applied. Use Clear filter to remove it. |
 
 ---
 
@@ -73,8 +75,11 @@ in Arca.
 
 | Shortcut | Context | Action |
 |----------|---------|--------|
-| `Space` | Listing | Open or close Quick Look preview overlay. |
-| `Up Arrow` / `Down Arrow` | Quick Look open | Preview previous or next file in folder continuously. |
+| `Space` | Listing | Play or stop audio on the icon, or toggle the built-in preview window. |
+| `Left` / `Up`, `Right` / `Down` | Quick Look or browser listing | With Quick Look open, preview the previous or next item. |
+| `I` | Quick Look focused | Toggle **File information** to see the full path and available metadata. |
+| `Esc` | Quick Look focused | Hide **File information** if open. Otherwise close the preview. |
+| `Space` or `Ctrl+W` | Quick Look window focused | Close just the preview window, even when **File information** is open. |
 
 ---
 

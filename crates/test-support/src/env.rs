@@ -36,7 +36,7 @@ fn write_env(key: &str, value: Option<&OsStr>) {
     // serialises the writes made through this module, but readers do not
     // take it. Under plain `cargo test`, a sibling test thread can therefore
     // race a write: within this crate, `workspace::target_dir` reads
-    // `CARGO_TARGET_DIR` and the `fs` fixtures read `TMPDIR`. This is sound
+    // `ARCA_TARGET_DIR` and the `fs` fixtures read `TMPDIR`. This is sound
     // only under a process-per-test runner. ADR-0019 makes nextest that
     // runner, and CI uses it. The precondition is documented, not enforced.
     unsafe {

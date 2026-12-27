@@ -49,6 +49,37 @@ impl UndoStack {
         !self.redo_items.is_empty()
     }
 
+    pub(crate) fn undo_affects_trash(&self) -> bool {
+        matches!(self.undo_items.last(), Some(UndoAction::Trash(_)))
+    }
+
+    pub(crate) fn redo_affects_trash(&self) -> bool {
+        matches!(self.redo_items.last(), Some(UndoAction::Trash(_)))
+    }
+
+    /// A cleared id can be reused by an unrelated file. Never let an old
+    /// Undo action restore that file to the previous occupant's location.
+    pub(crate) fn forget_trashed(
+        &mut self,
+        root: &std::path::Path,
+        ids: &std::collections::HashSet<std::ffi::OsString>,
+    ) {
+        if ids.is_empty() {
+            return;
+        }
+        let files = root.join("files");
+        self.undo_items.retain_mut(|action| {
+            let UndoAction::Trash(items) = action else {
+                return true;
+            };
+            items.retain(|item| {
+                item.file_path.parent() != Some(&files)
+                    || !ids.contains(std::ffi::OsStr::new(&item.id))
+            });
+            !items.is_empty()
+        });
+    }
+
     /// Undo the most recent reversible action. Returns human-readable feedback.
     pub fn undo(&mut self) -> Result<String, String> {
         let Some(action) = self.undo_items.pop() else {

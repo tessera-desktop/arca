@@ -131,7 +131,7 @@ made every folder double-click pay the timeout on compositors that delay
 application launch. The "Open with" candidate list is cached per MIME type
 instead of re-parsing the desktop database on every right-click. The stress
 suite bounds hundreds of clicks and view changes, and
-[Interaction Latency](../dev/interaction-latency.md) records the remaining
+[Interaction Latency](../dev/internals/interaction-latency.md) records the remaining
 synchronous paths (navigation, first desktop scan, file launch) and the profiling
 recipe.
 
@@ -211,6 +211,6 @@ recipe.
 - [ADR 0013: Synchronize with Optics v0.0.82](0013-synchronize-with-optics-v0.0.82-semantic-module-naming.md)
 - [ADR 0015: Synchronize with Optics v0.0.83](0015-synchronize-with-optics-v0.0.83-and-shared-preferred-linking.md)
 - [ADR 0016: Default-Static Optics Manifest and Worktree-Local Dynamic Override](0016-default-static-optics-manifest-and-dev-dynamic-override.md)
-- [Automated Testing](../dev/testing.md)
-- [Interaction Latency](../dev/interaction-latency.md)
-- [Local Worktree](../dev/local-worktree.md)
+- [Automated Testing](../dev/guides/testing.md)
+- [Interaction Latency](../dev/internals/interaction-latency.md)
+- [Local Worktree](../dev/guides/local-worktree.md)

@@ -126,7 +126,7 @@ scripts/check-optics-link.sh --expect static target/release/arca
 `OPTICS_STATIC=1` delegates the requirement to `optics-build`, which already
 fails with the correct remediation when no archive exists
 (`optics-build/src/lib.rs:469`). The script then asserts the artifact instead of
-trusting the environment. CI runs the same pair, and `docs/dev/packaging.md`
+trusting the environment. CI runs the same pair, and `docs/dev/guides/packaging.md`
 makes it the packaging contract.
 
 ### 4. Link Modes Are Verified, Not Assumed
@@ -280,7 +280,7 @@ Safe Rust and needs no archive at all (Optics ADR-0158).
 
 - [ADR 0013: Synchronize with Optics v0.0.82](0013-synchronize-with-optics-v0.0.82-semantic-module-naming.md)
 - [ADR 0015: Synchronize with Optics v0.0.83 and Shared-Preferred Linking](0015-synchronize-with-optics-v0.0.83-and-shared-preferred-linking.md)
-- [Local Worktree](../dev/local-worktree.md)
-- [Build & Run Guide](../dev/build-and-run.md)
-- [Distribution Packaging](../dev/packaging.md)
+- [Local Worktree](../dev/guides/local-worktree.md)
+- [Build & Run Guide](../dev/guides/build-and-run.md)
+- [Distribution Packaging](../dev/guides/packaging.md)
 - [Distribution Packaging (public)](../how-to/install-and-package.md)

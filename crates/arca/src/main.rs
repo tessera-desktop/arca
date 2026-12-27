@@ -44,6 +44,12 @@ fn main() {
         Command::Version => println!("arca {}", env!("CARGO_PKG_VERSION")),
         Command::Diagnostics => print_diagnostics(),
         Command::Prompter => run_prompter_mode(),
+        Command::Preview => {
+            if let Err(error) = arca_ui::run_preview_window() {
+                eprintln!("arca: cannot start Quick Look: {error}");
+                std::process::exit(1);
+            }
+        }
         Command::Chooser(invocation) => run_chooser_mode(invocation),
         // `parse` only returns this when a live instance accepted the path.
         Command::Forward { .. } => {}

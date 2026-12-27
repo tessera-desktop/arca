@@ -8,7 +8,7 @@ on:
 env:
   CARGO_TERM_COLOR: always
   # The pinned Optics version. Keep this in lockstep with Cargo.toml.
-  OPTICS_TAG: v0.0.106
+  OPTICS_TAG: v0.0.131
 
 jobs:
   architecture:
@@ -31,10 +31,10 @@ jobs:
       # native-free, so a host without the Optics toolchain can still prove the
       # crate boundaries, the zero-dependency layers, and the lockfile graph.
       - name: Architecture firewalls
-        run: "cargo test -p arca-tests --no-default-features architecture::"
+        run: "cargo test --locked -p arca-tests --no-default-features architecture::"
 
       - name: Native-free engine, XDG, and protocol suites
-        run: cargo test -p arca-tests --no-default-features
+        run: cargo test --locked -p arca-tests --no-default-features
 
   docs:
     name: Code-to-doc synchronisation
@@ -59,7 +59,7 @@ jobs:
 
   test:
     name: Build & test (native)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       OPTICS_SOURCE_DIR: ${{ github.workspace }}/optics
       OPTICS_BUILD_DIR: ${{ github.workspace }}/optics/build
@@ -91,23 +91,12 @@ jobs:
 
       - name: Install native build prerequisites
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config libvulkan-dev libwayland-dev wayland-protocols \
-            libxkbcommon-dev libfontconfig-dev libfreetype-dev \
-            libharfbuzz-dev libfribidi-dev libdbus-1-dev libglib2.0-dev \
-            libsystemd-dev libpng-dev libjpeg-dev meson ninja-build \
-            binutils wget gnupg lsb-release software-properties-common
-          # Optics v0.0.86 requires a C23 compiler with #embed (Clang >= 19).
-          wget -q https://apt.llvm.org/llvm.sh
-          chmod +x llvm.sh
-          sudo ./llvm.sh 19
-          sudo apt-get install -y --no-install-recommends clang-19 libclang-19-dev
+          # The pinned Optics setup installs Meson, the C23 toolchain and
+          # the checksum-verified Slang compiler required by Git checkouts.
+          bash optics/tools/ci/setup-linux.sh clang-19
+          sudo apt-get install -y --no-install-recommends libclang-19-dev libasound2-dev binutils
 
       - name: Build pinned Optics C stack
-        env:
-          CC: clang-19
-          CXX: clang++-19
         run: |
           meson setup optics/build optics \
             -Dtests=false \

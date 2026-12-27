@@ -19,7 +19,7 @@
 //! Each painted element becomes its own colour run, so overlapping shapes
 //! composite exactly as SVG paints them. Paint semantics follow the icon
 //! runtime: `currentColor` becomes an uncoloured run tinted with the live theme
-//! foreground; a solid colour becomes a premultiplied [`optics_ui::Color`] with
+//! foreground; a solid colour becomes a straight sRGB [`optics_ui::Color`] with
 //! every applicable opacity folded into alpha. Stroke width, caps and joins are
 //! chosen by the widget, not the artwork. The icon rasterizer fills with the
 //! non-zero rule, so `fill-rule` is not carried; holes must be drawn with
@@ -649,7 +649,7 @@ mod tests {
     }
 
     #[test]
-    fn solid_colours_are_premultiplied_with_opacity() {
+    fn solid_colours_pack_straight_srgb_with_opacity() {
         let icon = decode(
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
                   <rect fill="#FF8000" x="0" y="0" width="4" height="4"/>
@@ -660,7 +660,7 @@ mod tests {
         let (_, runs) = inspect(&icon);
         assert_eq!(runs.len(), 2);
         assert_eq!(runs[0].color, 0xFFFF_8000);
-        assert_eq!(runs[1].color, 0x4040_4040, "25% white, premultiplied");
+        assert_eq!(runs[1].color, 0x40FF_FFFF, "25% white, straight sRGB");
     }
 
     #[test]

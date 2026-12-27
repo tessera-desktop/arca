@@ -53,22 +53,22 @@ directory into itself (or into one of its own descendants) is refused with
 ### Drag and drop
 
 Dragging a row onto a folder row, a sidebar bookmark, or a sidebar place moves the
-selection there; hold `Ctrl` while dropping to copy instead. Dropping onto "Drop files here to add a bookmark" adds a bookmark
-instead. Drags out of Arca publish a standard `text/uri-list`, and drops into Arca
+selection there. Hold `Ctrl` while dropping to copy instead. To bookmark a folder,
+drag it to **Drop to bookmark**, which appears in the sidebar during the drag. Drags out of Arca publish a standard `text/uri-list`, and drops into Arca
 accept `text/uri-list` and `x-special/gnome-copied-files` from other applications.
 
 ---
 
 ## Move Files to Trash
 
-Arca follows the FreeDesktop.org Trash specification:
+Arca stores trashed files and their metadata using the [FreeDesktop.org Trash specification](https://specifications.freedesktop.org/trash/latest/).
 
 1. Select the items you want to delete.
 2. Press `Delete` (or right-click and choose **Move to Trash**).
-3. The items disappear from the directory view and move to `~/.local/share/Trash/files/`.
-4. A corresponding `.trashinfo` metadata record is created in
-   `~/.local/share/Trash/info/`, storing the original absolute path and deletion
-   timestamp.
+3. Home Trash stores the items in `$XDG_DATA_HOME/Trash/files/` and their
+   `.trashinfo` records in `$XDG_DATA_HOME/Trash/info/`. Each record contains
+   the original path and deletion time. The default data directory is
+   `~/.local/share`. A mounted volume can have its own Trash.
 
 ---
 
@@ -85,8 +85,13 @@ Arca follows the FreeDesktop.org Trash specification:
    - Arca reads the `.trashinfo` record and moves each item back to its recorded
      original path, recreating missing parent directories.
 4. To destroy items without restoring, right-click and choose
-   **Delete permanently**. To clear everything, right-click the **Trash** entry in
-   the sidebar and choose **Empty Trash**.
+   **Delete permanently**. To clear the home Trash, right-click **Trash** in
+   the sidebar and choose **Empty Trash**. Both commands run in the background.
+   You can keep browsing while the status bar reports the result.
+
+Permanent deletion cannot be undone. Arca removes each item's metadata after
+deleting the item. If a record is missing or invalid, Arca leaves the item in
+place and reports the incomplete cleanup.
 
 Deleting a symlink records the *link's* path, so restoring puts the link back where it
 was instead of beside its target.

@@ -16,7 +16,7 @@
     <ul>
       <li>Three viewing modes: icon grid, detailed sortable list, and Miller columns</li>
       <li>Off-thread thumbnail generation for images and audio files (FLAC/MP3 cover art)</li>
-      <li>Quick Look preview overlay for instant file and metadata inspection</li>
+      <li>Quick Look image and text previews, file information and inline audio playback</li>
       <li>Independent tabbed navigation and customizable bookmarks</li>
       <li>FreeDesktop Trash specification compliance with full restore support</li>
       <li>Integrated XDG Desktop Portal file chooser prompter and standalone CLI picker</li>
@@ -41,6 +41,7 @@
   </developer>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.2.21" date="2026-12-28" />
     <release version="0.2.20" date="2026-12-11" />
     <release version="0.2.19" date="2026-11-29" />
   </releases>

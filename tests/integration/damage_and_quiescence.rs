@@ -271,7 +271,8 @@ fn test_scrolling_virtualized_listing_damages_only_the_viewport_then_settles() {
 
 /// Height at which one List-view wheel frame fits Optics's 64-rect damage
 /// contract with every moved row reported at its old and new position.
-const VIEWPORT_WITHIN_DAMAGE_BUDGET_H: f32 = 320.0;
+/// Keep the scrolling region 202 px high as the List header changes.
+const VIEWPORT_WITHIN_DAMAGE_BUDGET_H: f32 = 48.0 + 4.0 + 24.0 + 202.0 + 26.0;
 
 #[test]
 fn test_scrolling_a_full_height_listing_past_the_damage_budget_reports_one_cover_then_settles() {
@@ -279,25 +280,27 @@ fn test_scrolling_a_full_height_listing_past_the_damage_budget_reports_one_cover
     // can name. Optics then reports exactly one full-viewport cover instead of
     // a partial list that would leave stale pixels; the frame must still honour
     // the 64-rect contract and the list must settle afterwards.
-    let (viewport_w, viewport_h) = (1040.0, 700.0);
-    let rects = scroll_list_once(viewport_w, viewport_h);
-    assert!(
-        !rects.is_empty() && rects.len() <= 64,
-        "scrolling must emit damage within the 64-rect contract: {} rects",
-        rects.len()
-    );
-    let area: f32 = rects.iter().map(|r| r.w * r.h).sum();
-    if area >= viewport_w * viewport_h {
-        assert_eq!(
-            rects,
-            vec![Rect {
-                x: 0.0,
-                y: 0.0,
-                w: viewport_w,
-                h: viewport_h,
-            }],
-            "full-window scroll damage must be Optics's single overflow cover"
+    for viewport_h in [320., 700.] {
+        let viewport_w = 1040.;
+        let rects = scroll_list_once(viewport_w, viewport_h);
+        assert!(
+            !rects.is_empty() && rects.len() <= 64,
+            "scrolling must emit damage within the 64-rect contract: {} rects",
+            rects.len()
         );
+        let area: f32 = rects.iter().map(|r| r.w * r.h).sum();
+        if area >= viewport_w * viewport_h {
+            assert_eq!(
+                rects,
+                vec![Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: viewport_w,
+                    h: viewport_h,
+                }],
+                "full-window scroll damage must be Optics's single overflow cover"
+            );
+        }
     }
 }
 

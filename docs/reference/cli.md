@@ -31,6 +31,12 @@ arca --save-file [--name NAME] [--title TITLE] [DIRECTORY]
 | `--miller` | Launch directly in Miller columns view mode. |
 | `--diagnostics` | Print the running (or last) window's latency metrics, counters, and recent alerts, then exit. Exits `1` when no snapshot exists yet. See [Observability](observability.md). |
 
+### Internal preview mode
+
+Arca starts `--preview-stdio` on its own to host the Quick Look window.
+This mode takes no path argument. The browser supplies selections on a
+private stream and closes the stream to dismiss the window.
+
 ### Single-instance behaviour
 
 Without `--new-window`, `arca [DIRECTORY]` forwards the path (and any
@@ -65,7 +71,7 @@ paths to standard output upon confirmation.
 
 | Option | Description |
 |--------|-------------|
-| `--chooser-prompt`, `--prompter` | Run in headless portal chooser mode (Atrium Contract v1), reading a JSON FileChooser request from standard input and writing the result JSON to standard output. `--prompter` is an alias. |
+| `--chooser-prompt`, `--prompter` | Open the Wayland portal chooser (Atrium Contract v1), reading a JSON FileChooser request from standard input and writing the result JSON to standard output. `--prompter` is an alias. |
 
 ---
 

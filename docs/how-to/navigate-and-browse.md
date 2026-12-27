@@ -7,20 +7,27 @@ filter visible items, and organize bookmarks in Arca.
 
 ## Jump to an Exact Path
 
-To open any folder directly by path:
+1. Click the address bar to select the entire path. Click again to place the
+   caret, or drag to select part of the path. Press `Ctrl+L` to select all
+   text at any time, including unsaved edits.
+2. Type or paste a path such as `/etc/xdg` or `~/projects`. Press `Tab` to
+   complete a folder name or cycle through matches.
+3. Press `Enter` to navigate. If Arca cannot open the folder, you can correct
+   the path in place.
 
-1. Press `Ctrl+L` (or click the breadcrumb bar). The path field becomes an editable
-   text box with the current path selected.
-2. Type or paste the destination path (for example, `/etc/xdg` or `~/projects`).
-   Tilde (`~`) expands automatically to your home directory.
-3. Press `Enter` to navigate to the location.
-4. Press `Esc` while editing to cancel and restore the original path view.
+Press `Esc` to discard an edit. During completion, the first `Esc` undoes
+the completion. Clicking outside the field also discards an unsubmitted edit.
 
 ---
 
 ## Traverse History and Parent Folders
 
-Use navigation keys to move through your visited locations:
+The back and forward arrows follow your browsing history. The next group
+controls the folder hierarchy. Click the up arrow to go up one level. In
+windows at least 480 pixels wide, click the small chevron beside it to choose
+a parent folder from the menu. Arrows are dimmed when unavailable.
+
+You can also use the keyboard.
 
 - **Up to Parent**: Press `Backspace` or `Alt+Up Arrow` to move up to the enclosing
   directory.
@@ -62,8 +69,8 @@ pins.
 
 ### Add a Custom Bookmark
 
-1. Navigate to the directory you want to bookmark.
-2. In the breadcrumb bar or context menu, select **Bookmark Location**.
+1. Locate the folder you want to bookmark in the file listing.
+2. Right-click the folder and select **Add to Bookmarks**.
 3. The folder appears under the **Bookmarks** section in the left sidebar.
 
 ### Remove a Bookmark

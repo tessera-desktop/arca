@@ -22,7 +22,7 @@ dependencies of a production crate:
 - **`tests/` (`arca-tests`)** — one root integration binary and one root
   end-to-end binary. The architecture firewalls, cross-crate flows, headless
   user journeys, prompter contract, IPC handshake, virtualization, and
-  interaction-stress guards live here; see [Automated Testing](testing.md).
+  interaction-stress guards live here; see [Automated Testing](guides/testing.md).
 
 The production topology:
 
@@ -80,11 +80,11 @@ The production topology:
   - *Configuration (`config`)*: `~/.config/arca/arca.conf` parser and serializer (`key = value`) for view mode, sort order, hidden files flag, theme preference, thumbnails toggle, automatic mounting of removable media, and bookmarks.
   - *Removable Volumes (`devices`, `dbus`)*: Discovery of removable filesystems from `/sys/class/block` plus `/run/udev/data`, mount-point resolution by device number from `/proc/self/mountinfo`, hotplug polling on a named `arca-devices` worker thread, and user-level mount/unmount/eject directly over the system D-Bus (`org.freedesktop.UDisks2`, pure-`std` wire v1 client; the udisks2 daemon owns the polkit policy; Arca never calls `mount(2)` and never prompts unprompted). The service is injectable over explicit roots and a mock bus socket, so every branch is unit-tested without hardware (ADR-0019).
   - *Portal Chooser State Machine (`chooser`)*: Request/response serialization matching the Tessera prompter contract v6 and FileChooser v3 filters (globs, MIME types), choice controls (checkboxes, dropdown combos), overwrite protection guards.
-  - *Metadata & Inspection (`preview`)*: Asynchronous, bounded text reading (head snippet inspection), directory size and entry count accumulation, image dimension parsing, audio metadata tags.
+  - *Metadata & Inspection (`preview`)*: Bounded text excerpts, directory counts, image dimensions and file metadata.
   - *Thumbnail Service*: Locates and hashes canonical file URIs according to Freedesktop thumbnail specifications (`~/.cache/thumbnails/normal/`, `~/.cache/thumbnails/large/`).
 - **Subsystem Boundary & Anti-Inversions**:
   - `arca-engine` must NEVER depend on `arca-ui`, `optics-app`, `optics-ui`, `optics-window`, `optics-gfx`, or any GUI/windowing framework.
-  - It depends only on `arca-xdg`, `serde`, `serde_json`, and `image` (minimal png/jpeg features for off-thread image inspection).
+  - It depends only on `arca-xdg`, `serde`, `serde_json`, `log` and `image`.
   - 100% of its functionality is testable in headless unit test runners without a display server.
 
 ### 2.3 `crates/arca-ui` (Presentation & Viewport Subsystem)
@@ -96,14 +96,18 @@ The production topology:
     - **Grid View**: Responsive multi-column layout with icon/thumbnail tiles and centered text labels.
     - **List View**: Dense tabular rows with sortable column headers (Name, Size, Modified) and selection row highlights.
     - **Miller Columns View**: Parent · active · preview, with the active directory fixed in the centre column; the preview lists the directory under the cursor (read off-thread) or shows a file's details. Spec: [View Modes Reference](../reference/view-modes.md); rationale: ADR-0022.
-  - *Tabs Management*: Multi-tab chrome, tab drag-reordering, active tab switching, tab close buttons, and keyboard shortcuts (`Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`, `Ctrl+1..9`).
-  - *Quick Look Preview*: Animated modal inspection overlay triggered by `Space`. Off-thread thumbnail/text rendering, smooth spring easing via `optics_ui::motion`, bounded memory usage.
-  - *Floating Chrome & Modals*: Borderless surfaces adhering to the Tessera design language (`tessera-design`), subtle titlebar with window controls, appearance settings popup (System/Light/Dark), inline rename editing, batch trash confirmation dialogs.
+  - **Navigation**. A single tab shares the toolbar with window controls. The strip appears when a second tab opens. Keep view and appearance choices in the gear menu at every width. Show contextual guidance during the relevant interaction, such as dragging a folder to bookmarks.
+  - **Quick Look**. Audio plays inline via Rodio. Other files use a separate
+    Optics toplevel running the same Arca binary. The browser sends the theme
+    and path over a private stream. The viewer owns its graphics device and
+    sends navigation requests back. Closing the stream ends the viewer. An
+    embedded card shares the rendering code for startup failures and embedders.
+  - **Tessera appearance**. Match the default light and dark palettes resolved by `tessera-theme` at normal contrast. Give navigation a darker background than the listing and use the opaque `SettingsColors::nav_selected` for the current place. Keep the path on a single lighter surface with no nested hover fills. Floating menus use an opaque surface, hairline and shadow. Keep the mapping in `theme.rs` so standalone builds remain independent of a Tessera checkout.
   - *Icon Pipeline*: Bundled SVG icons (`assets/icons/*.svg`) decoded by Arca (`icons/vector.rs`) into optics-ui vector commands and registered per `optics_ui` context via `Ui::register_icon` (ADR-0025), GPU texture uploads via `optics_gfx_image_update_region` with `premultiply: true`.
   - *Headless Frame Verification*: Real frame generation tested via `optics_ui::Ui::headless()`, verifying layouts, keyboard actions, and arena budget without a Wayland compositor.
 - **Subsystem Boundary & Anti-Inversions**:
   - `arca-ui` consumes domain state from `arca-engine`; it never executes disk mutations directly without delegating to `arca-engine::ops`.
-  - Direct `-sys` Cargo dependencies are absent; the narrow remaining FFI calls through `optics_ui::sys` / `optics_ui::gfx::sys` (focus, caret blink, reduced-motion query, icon registry probe, append-only thumbnail upload) carry explicit `SAFETY` invariants.
+  - Direct `-sys` Cargo dependencies are absent; the narrow remaining FFI calls through `optics_ui::sys` / `optics_ui::gfx::sys` (icon registry probe, append-only thumbnail upload) carry explicit `SAFETY` invariants.
 
 ### 2.4 `crates/arca` (Unified Executable Entry Point)
 - **Role**: Unified binary entrypoint, CLI argument parser, and runtime posture selector.
@@ -125,7 +129,7 @@ arca (binary)
   ├── arca-ui
   │     ├── arca-engine
   │     │     ├── arca-xdg
-  │     │     ├── image (png, jpeg)
+  │     │     ├── image (png, jpeg, gif, webp, ico, bmp)
   │     │     ├── serde, serde_json
   │     ├── arca-xdg
   │     ├── optics-app (application shell)
@@ -139,7 +143,7 @@ arca (binary)
 | :--- | :--- | :--- |
 | **`arca-xdg`** | Rust `std` only | `arca-engine`, `arca-ui`, `arca`, external crates |
 | **`arca-engine`** | `arca-xdg`, `image`, `serde`, `serde_json` | `arca-ui`, `arca`, any Optics crate (`optics-app`, `optics-gfx`, `optics-ui`, `optics-window`, `optics-text`, `optics`) |
-| **`arca-ui`** | `arca-engine`, `arca-xdg`, Optics (`optics-app`, `optics-ui`, `optics-window`) | `arca` (entrypoint) |
+| **`arca-ui`** | `arca-engine`, `arca-xdg`, `rodio`, `log`, `roxmltree`, `svgtypes`, Optics (`optics-app`, `optics-ui`, `optics-window`) | `arca` (entrypoint) |
 | **`arca`** | `arca-ui`, `arca-engine`, `optics-app` | Direct internal UI view modules |
 
 ---
@@ -154,7 +158,7 @@ arca (binary)
 | **`[INV-UI-01]`** | 1 MiB Frame Arena Budget | Viewport rendering must never exceed the optics-ui 1 MiB arena memory limit. | `virtualization::large_directory_does_not_overflow_frame_arena_in_any_view`, `virtualization::scrolled_large_listing_builds_only_visible_rows` (CI job `test`) |
 | **`[INV-UI-02]`** | Motion Math Centralization | Easing curves and spring dynamics must delegate to `optics_ui::motion`. | Elimination of private approach/clamping math; ADR-0004 |
 | **`[INV-UI-03]`** | Legible Text | Body text must meet WCAG AA (4.5:1) on its surface in both schemes. | `theme::contrast_tests::*` |
-| **`[INV-UI-04]`** | Interaction Latency | A directory open must not request a synchronous XDG activation token or read the directory on the interactive frame thread; double-clicks are identified by entry absolute path; repetitive clicking must stay bounded and return to zero damage. | `app::tests::double_click_into_directory_does_not_panic_on_stale_rows`, `app::tests::double_click_does_not_cross_a_navigation_to_a_different_entry`, `state::tests::async_navigation*`, `ui_flows::asynchronous_navigation_*`, `observability_ui::interactive_navigation_keeps_blocking_reads_off_the_ui_thread`, `interaction_stress::*`, `damage_and_quiescence::*`; [Interaction Latency](interaction-latency.md), [ADR-0020](../adr/0020-asynchronous-directory-navigation.md) |
+| **`[INV-UI-04]`** | Interaction Latency | A directory open must not request a synchronous XDG activation token or read the directory on the interactive frame thread; double-clicks are identified by entry absolute path; repetitive clicking must stay bounded and return to zero damage. | `app::tests::double_click_into_directory_does_not_panic_on_stale_rows`, `app::tests::double_click_does_not_cross_a_navigation_to_a_different_entry`, `state::tests::async_navigation*`, `ui_flows::asynchronous_navigation_*`, `observability_ui::interactive_navigation_keeps_blocking_reads_off_the_ui_thread`, `interaction_stress::*`, `damage_and_quiescence::*`; [Interaction Latency](internals/interaction-latency.md), [ADR-0020](../adr/0020-asynchronous-directory-navigation.md) |
 | **`[INV-OPS-01]`** | Non-Destructive Trash | Deletions must generate compliant FreeDesktop `.trashinfo` metadata, recording the deleted path itself (never a symlink's target). | `trash::tests::test_trash_roundtrip`, `trash::tests::trashing_a_symlink_records_the_link_path` |
 | **`[INV-OPS-02]`** | Anti-Clobber File Creation | Renaming and folder creation must never silently overwrite destinations, including dangling symlinks. | `ops::tests::rename_refuses_to_clobber`, `ops::tests::rename_refuses_dangling_symlink_destination` |
 | **`[INV-OPS-03]`** | No Self-Containment | A directory may never be copied or moved into itself or a descendant. | `ops::tests::copy_and_move_reject_self_descendant_targets`, `state::tests::drop_refuses_a_directory_into_its_own_descendant` |

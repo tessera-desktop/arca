@@ -22,6 +22,7 @@ For project introduction, feature summary, and quick build steps, see the root
 | [Explanation](explanation/index.md) | Architectural background, viewport virtualization, and pipeline design |
 | [Architecture Decision Records](adr/index.md) | Historical, immutable technical decisions |
 | [Engineering Standards](dev/standards/README.md) | Authoritative engineering standards, architectural boundaries, and PR review gates |
+| [UI Design Guide](dev/internals/design.md) | Tessera appearance, navigation, interaction states and folder artwork |
 | [Contributor Docs](dev/index.md) | Internal developer setup, testing pyramid, manual runbooks, and packaging |
 | [Subsystem Blueprint](dev/subsystems.md) | Living architectural blueprint, crate boundaries, and invariant matrix |
 
@@ -58,7 +59,7 @@ For project introduction, feature summary, and quick build steps, see the root
 ### Packaging & Installation
 - Installing or building from source: read [How to Install and Package Arca](how-to/install-and-package.md).
 - Troubleshooting display or portal issues: read [How to Troubleshoot Common Issues](how-to/troubleshoot-common-issues.md).
-- Distribution packager guide: read [Distribution Packaging](dev/packaging.md).
+- Distribution packager guide: read [Distribution Packaging](dev/guides/packaging.md).
 
 ### Architecture & Internals
 - Immediate-mode UI and 1 MiB arena memory budget: read

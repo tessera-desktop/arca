@@ -1,4 +1,5 @@
 [package]
+build = "../../scripts/optics-rpath.rs"
 name = "arca"
 description = "Arca — a fast file manager for Wayland, built on the optics stack"
 version.workspace = true

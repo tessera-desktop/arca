@@ -204,7 +204,7 @@ Wayland-specific escape hatch.
 - [ADR 0001: Optics Stack Migration](0001-optics-stack-migration.md)
 - [ADR 0008: Synchronize with Optics v0.0.74](0008-synchronize-with-optics-v0.0.74-and-damage-quiescence.md)
 - [ADR 0009: Synchronize with Optics v0.0.76](0009-synchronize-with-optics-v0.0.76-and-native-frame-damage.md)
-- [Optics Migration History](../dev/optics-migration.md)
+- [Optics Migration History](../dev/internals/optics-migration.md)
 - Optics ADR-0088: Immutable Display Lists
 - Optics ADR-0089: RenderPlan IR and Canvas Compilation
 - Optics ADR-0090: Owned Resources and Immutable Snapshots

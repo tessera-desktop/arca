@@ -16,6 +16,13 @@ use arca_engine::bookmarks::BookmarkKind;
 use arca_engine::entry::{Entry, FileType};
 use optics_ui::{Frame, IconId, Ui};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ArtworkState {
+    Normal,
+    Hovered,
+    Selected,
+}
+
 /// One glyph of arca's icon set; the variant name is the PascalCase of
 /// the SVG file name in `assets/icons/`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -36,13 +43,16 @@ pub(crate) enum AssetId {
     Eye,
     EyeOff,
     File,
+    FileLarge,
     FileText,
     Film,
     Folder,
+    FolderLarge,
     GitBranch,
     Grid,
     Home,
     Image,
+    Info,
     Link2,
     List,
     Monitor,
@@ -52,16 +62,41 @@ pub(crate) enum AssetId {
     RefreshCw,
     Search,
     Settings,
+    Sidebar,
     Sun,
     Terminal,
+    TextLines,
     Trash,
     Usb,
+    Maximize,
+    Minimize,
+    Restore,
     X,
 }
 
 pub(crate) mod ids {
     //! Keeps call sites reading `ids::X`.
     pub(crate) use super::AssetId::*;
+}
+
+/// In folder-large.svg the front panel occupies y=7..20 of the 24-unit box.
+/// Measure the mark against that panel so the tab never affects its balance.
+fn folder_mark_layout(kind: AssetId, size: f32) -> (f32, f32) {
+    let unit = size / 24.0;
+    let face_height = 13.0 * unit;
+    // Enclosed shapes carry more visual weight than open strokes.
+    let fraction = match kind {
+        ids::Image | ids::Film | ids::Monitor => 0.50,
+        _ => 0.55,
+    };
+    (face_height * fraction, 7.0 * unit + face_height * 0.5)
+}
+
+/// The sheet spans y=2.5..21.5. Keep the mark just below its centre,
+/// allowing one unit between the top ink and the fold ending at y=8.5.
+fn file_mark_layout(size: f32) -> (f32, f32) {
+    let unit = size / 24.0;
+    (9.0 * unit, 13.125 * unit)
 }
 
 impl AssetId {
@@ -85,13 +120,16 @@ impl AssetId {
         AssetId::Eye,
         AssetId::EyeOff,
         AssetId::File,
+        AssetId::FileLarge,
         AssetId::FileText,
         AssetId::Film,
         AssetId::Folder,
+        AssetId::FolderLarge,
         AssetId::GitBranch,
         AssetId::Grid,
         AssetId::Home,
         AssetId::Image,
+        AssetId::Info,
         AssetId::Link2,
         AssetId::List,
         AssetId::Monitor,
@@ -101,10 +139,15 @@ impl AssetId {
         AssetId::RefreshCw,
         AssetId::Search,
         AssetId::Settings,
+        AssetId::Sidebar,
         AssetId::Sun,
         AssetId::Terminal,
+        AssetId::TextLines,
         AssetId::Trash,
         AssetId::Usb,
+        AssetId::Maximize,
+        AssetId::Minimize,
+        AssetId::Restore,
         AssetId::X,
     ];
 
@@ -127,13 +170,16 @@ impl AssetId {
             AssetId::Eye => include_str!("../../../assets/icons/eye.svg"),
             AssetId::EyeOff => include_str!("../../../assets/icons/eye-off.svg"),
             AssetId::File => include_str!("../../../assets/icons/file.svg"),
+            AssetId::FileLarge => include_str!("../../../assets/icons/file-large.svg"),
             AssetId::FileText => include_str!("../../../assets/icons/file-text.svg"),
             AssetId::Film => include_str!("../../../assets/icons/film.svg"),
             AssetId::Folder => include_str!("../../../assets/icons/folder.svg"),
+            AssetId::FolderLarge => include_str!("../../../assets/icons/folder-large.svg"),
             AssetId::GitBranch => include_str!("../../../assets/icons/git-branch.svg"),
             AssetId::Grid => include_str!("../../../assets/icons/grid.svg"),
             AssetId::Home => include_str!("../../../assets/icons/home.svg"),
             AssetId::Image => include_str!("../../../assets/icons/image.svg"),
+            AssetId::Info => include_str!("../../../assets/icons/info.svg"),
             AssetId::Link2 => include_str!("../../../assets/icons/link-2.svg"),
             AssetId::List => include_str!("../../../assets/icons/list.svg"),
             AssetId::Monitor => include_str!("../../../assets/icons/monitor.svg"),
@@ -142,11 +188,16 @@ impl AssetId {
             AssetId::Plus => include_str!("../../../assets/icons/plus.svg"),
             AssetId::RefreshCw => include_str!("../../../assets/icons/refresh-cw.svg"),
             AssetId::Search => include_str!("../../../assets/icons/search.svg"),
+            AssetId::Sidebar => include_str!("../../../assets/icons/sidebar.svg"),
             AssetId::Settings => include_str!("../../../assets/icons/settings.svg"),
             AssetId::Sun => include_str!("../../../assets/icons/sun.svg"),
             AssetId::Terminal => include_str!("../../../assets/icons/terminal.svg"),
+            AssetId::TextLines => include_str!("../../../assets/icons/text-lines.svg"),
             AssetId::Trash => include_str!("../../../assets/icons/trash.svg"),
             AssetId::Usb => include_str!("../../../assets/icons/usb.svg"),
+            AssetId::Maximize => include_str!("../../../assets/icons/maximize.svg"),
+            AssetId::Minimize => include_str!("../../../assets/icons/minimize.svg"),
+            AssetId::Restore => include_str!("../../../assets/icons/restore.svg"),
             AssetId::X => include_str!("../../../assets/icons/x.svg"),
         }
     }
@@ -249,58 +300,153 @@ impl IconSet {
         frame.icon(self.id(asset), size);
     }
 
-    /// Ghost icon button in a square `box_size` hit target.
-    /// Borderless and transparent at rest, subtle background fill on hover/press.
-    pub(crate) fn button(&self, frame: &mut Frame, asset: AssetId, box_size: f32) -> bool {
-        subtle_icon_button(
-            frame,
-            &format!("icon-{asset:?}"),
-            self.id(asset),
-            box_size,
-            false,
-        )
-    }
-
-    /// Icon button that swaps glyph with its checked state (eye/eye-off, star…).
-    /// Borderless and transparent at rest; reveals subtle background on hover,
-    /// and accent/active surface when checked.
-    pub(crate) fn toggle_button(
+    /// Keep the silhouette independent of the type mark. The mark is a
+    /// separate widget so Optics scales its stroke to its own smaller box.
+    pub(crate) fn artwork(
         &self,
         frame: &mut Frame,
-        unchecked: AssetId,
-        checked: AssetId,
-        box_size: f32,
-        is_checked: bool,
-    ) -> bool {
-        let glyph = if is_checked { checked } else { unchecked };
-        subtle_icon_button(
-            frame,
-            &format!("icon-toggle-{unchecked:?}-{checked:?}"),
-            self.id(glyph),
-            box_size,
-            is_checked,
-        )
+        directory: bool,
+        kind: AssetId,
+        size: f32,
+        state: ArtworkState,
+    ) -> optics_ui::Rect {
+        use optics_ui::{Align, Color, Insets, Style};
+
+        // A translucent shade over the same base keeps the tab and fold
+        // responsive to the selection colour without flattening the artwork.
+        let (base, face) = if directory {
+            (ids::FolderLarge, Color::rgba(148, 172, 197, 255))
+        } else {
+            (ids::FileLarge, Color::rgba(180, 191, 205, 255))
+        };
+        let face = match state {
+            ArtworkState::Normal => face,
+            ArtworkState::Hovered => face.lerp(frame.theme().fg(), 0.32),
+            ArtworkState::Selected => face.lerp(frame.theme().accent(), 0.88),
+        };
+        let draw_base = |f: &mut Frame| {
+            f.push_style(Style::new().with_fg(face));
+            self.icon(f, base, size);
+            f.pop_style();
+            f.response().rect
+        };
+        let mark = match kind {
+            ids::Folder | ids::File => return draw_base(frame),
+            ids::FileText => ids::TextLines,
+            other => other,
+        };
+        let (mark_size, center_y) = if directory {
+            folder_mark_layout(mark, size)
+        } else {
+            file_mark_layout(size)
+        };
+        let top = center_y - mark_size * 0.5;
+        frame.stack().width(size).height(size).show(|f| {
+            let bounds = draw_base(f);
+            f.column()
+                .width(size)
+                .height(size)
+                .cross(Align::Center)
+                .padding(Insets {
+                    top,
+                    ..Insets::ZERO
+                })
+                .show(|f| {
+                    let ink = match state {
+                        ArtworkState::Normal => Color::rgba(66, 88, 113, 255),
+                        ArtworkState::Hovered => Color::rgba(30, 47, 70, 255),
+                        ArtworkState::Selected => Color::rgba(248, 251, 255, 255),
+                    };
+                    f.push_style(Style::new().with_fg(ink));
+                    self.icon(f, mark, mark_size);
+                    f.pop_style();
+                });
+            bounds
+        })
     }
 
-    /// Full-width menu row with a leading icon, compact 30px height, and 18px icon size.
-    pub(crate) fn selectable(
+    /// Pressable Optics containers expose their name to the semantic tree
+    /// without painting a text label beside the glyph.
+    pub(crate) fn button(&self, frame: &mut Frame, asset: AssetId, tip: &str, size: f32) -> bool {
+        self.tool(frame, asset, tip, size, false).clicked
+    }
+
+    pub(crate) fn tool(
+        &self,
+        frame: &mut Frame,
+        asset: AssetId,
+        tip: &str,
+        size: f32,
+        active: bool,
+    ) -> optics_ui::Response {
+        let theme = frame.theme();
+        let bg = if active {
+            theme.active()
+        } else {
+            optics_ui::Color::TRANSPARENT
+        };
+        let button = frame
+            .row()
+            .id_label(tip, tip)
+            .height(size)
+            .width(size)
+            .align(optics_ui::Align::Center)
+            .cross(optics_ui::Align::Center)
+            .corner_radii(optics_ui::CornerRadii::uniform(7.0))
+            .bg(bg)
+            .style(
+                optics_ui::Style::new()
+                    .with_bg_hover(if active { bg } else { theme.hover() })
+                    .with_bg_pressed(theme.active()),
+            );
+        // A tooltip anchored to a menu trigger would cover the open menu.
+        let button = if active { button } else { button.tooltip(tip) };
+        button.show(|f| self.icon(f, asset, 18.0)).0
+    }
+
+    /// Keep the shortcut inside the same hit target as the action.
+    pub(crate) fn menu_action(
         &self,
         frame: &mut Frame,
         asset: AssetId,
         label: &str,
-        selected: bool,
-    ) -> bool {
+        shortcut: &str,
+        enabled: bool,
+        tones: &crate::theme::Tones,
+    ) -> optics_ui::Response {
+        let ink = if enabled {
+            frame.theme().fg()
+        } else {
+            tones.popover.lerp(tones.muted, 0.65)
+        };
         frame
-            .item(label)
-            .selected(selected)
-            .icon(self.id(asset), 18.0)
-            .height(30.0)
-            .ellipsis()
-            .show()
-            .clicked
+            .row()
+            .id_label(label, label)
+            .height(crate::layout::CONTROL)
+            .padding_xy(8., 0.)
+            .gap(8.)
+            .items_center()
+            .disabled(!enabled)
+            .style(
+                optics_ui::Style::new()
+                    .with_corner_radius(8.)
+                    .with_bg_hover(tones.row_hover)
+                    .with_bg_pressed(tones.nav_selected),
+            )
+            .show(|f| {
+                f.push_style(optics_ui::Style::new().with_fg(ink));
+                self.icon(f, asset, 18.);
+                f.text(label).flex(1.).ellipsis().show();
+                f.pop_style();
+                f.text(shortcut)
+                    .size(12.)
+                    .color(if enabled { tones.muted } else { ink })
+                    .show();
+            })
+            .0
     }
 
-    /// Full-width desktop sidebar row with a leading icon, compact 30px height,
+    /// Full-width desktop sidebar row with a leading icon, compact 32px height,
     /// 18px icon size, ellipsis overflow, and native `CursorPolicy::Arrow`
     /// (Optics v0.0.94).
     pub(crate) fn selectable_arrow(
@@ -309,32 +455,32 @@ impl IconSet {
         asset: AssetId,
         label: &str,
         selected: bool,
+        tones: &crate::theme::Tones,
     ) -> optics_ui::Response {
+        let ink = if selected {
+            frame.theme().fg()
+        } else {
+            tones.muted
+        };
         frame
             .item(label)
+            .id("drop")
+            // Optics paints the selected item with its pressed background.
+            .style(
+                optics_ui::Style::new()
+                    .with_padding(8.0)
+                    .with_corner_radius(7.0)
+                    .with_bg_hover(tones.nav_hover)
+                    .with_bg_pressed(tones.nav_selected)
+                    .with_fg(ink),
+            )
             .selected(selected)
             .icon(self.id(asset), 18.0)
-            .height(30.0)
+            .height(crate::layout::CONTROL)
             .arrow()
             .ellipsis()
             .show()
     }
-}
-
-/// A subtle-variant icon button with an explicit widget id and square hit target.
-fn subtle_icon_button(
-    frame: &mut Frame,
-    id: &str,
-    icon: IconId,
-    box_size: f32,
-    active: bool,
-) -> bool {
-    frame
-        .icon_action(id, icon)
-        .size(box_size, box_size)
-        .active(active)
-        .show()
-        .clicked
 }
 
 /// Icon for a directory entry (type glyph + MIME / extension mapping).
@@ -433,6 +579,37 @@ mod tests {
     //! Behaviour tests for this module.
 
     use super::*;
+
+    #[test]
+    fn file_marks_clear_the_fold_and_stay_near_the_sheet_centre() {
+        for size in [48.0, 60.0, 120.0] {
+            let unit = size / 24.0;
+            let (edge, center) = file_mark_layout(size);
+            assert!(center - edge / 2.0 > 8.5 * unit);
+            assert!(center <= 13.25 * unit);
+            // Include the image glyph's 1-unit stroke on its y=3.5 edge.
+            let image_top = center - edge * 9.5 / 24.0;
+            assert!(image_top >= 9.5 * unit);
+        }
+    }
+
+    #[test]
+    fn folder_marks_leave_balanced_space_on_the_front_panel() {
+        for size in [48.0, 60.0, 120.0] {
+            let face_top = size * 7.0 / 24.0;
+            let face_bottom = size * 20.0 / 24.0;
+            for kind in AssetId::ALL {
+                let (edge, center) = folder_mark_layout(kind, size);
+                let above = center - edge / 2.0 - face_top;
+                let below = face_bottom - center - edge / 2.0;
+                assert!((above - below).abs() < 0.001);
+                assert!(above >= (face_bottom - face_top) * 0.225 - 0.001);
+            }
+            assert!(
+                folder_mark_layout(ids::Image, size).0 < folder_mark_layout(ids::Settings, size).0
+            );
+        }
+    }
 
     #[test]
     fn every_asset_decodes() {

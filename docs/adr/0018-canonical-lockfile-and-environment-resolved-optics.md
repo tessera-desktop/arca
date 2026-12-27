@@ -15,7 +15,7 @@ negative_knowledge: true
 - Deciders: Arca Architecture Working Group
 - Consulted: Optics Build Maintainers, Release Engineering
 - Amends: [ADR-0015](0015-synchronize-with-optics-v0.0.83-and-shared-preferred-linking.md), [ADR-0016](0016-default-static-optics-manifest-and-dev-dynamic-override.md)
-- References: [Local Worktree](../dev/local-worktree.md), [Setup](../dev/setup.md)
+- References: [Local Worktree](../dev/guides/local-worktree.md), [Setup](../dev/guides/setup.md)
 
 ---
 
@@ -170,5 +170,5 @@ lockfile variant.
 - [ADR 0015: Synchronize with Optics v0.0.83](0015-synchronize-with-optics-v0.0.83-and-shared-preferred-linking.md)
 - [ADR 0016: Default-Static Optics Manifest and Worktree-Local Dynamic Override](0016-default-static-optics-manifest-and-dev-dynamic-override.md)
 - [ADR 0017: Synchronize with Optics v0.0.86 and the Root Test Architecture](0017-synchronize-with-optics-v0.0.86-and-root-test-architecture.md)
-- [Local Worktree](../dev/local-worktree.md)
-- [Setup](../dev/setup.md)
+- [Local Worktree](../dev/guides/local-worktree.md)
+- [Setup](../dev/guides/setup.md)

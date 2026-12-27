@@ -238,7 +238,7 @@ continue to resolve the same libraries through the system loader.
 
 - [ADR 0001: Optics Stack Migration](0001-optics-stack-migration.md)
 - [ADR 0008: Synchronize with Optics v0.0.74](0008-synchronize-with-optics-v0.0.74-and-damage-quiescence.md)
-- [Optics Migration History](../dev/optics-migration.md)
+- [Optics Migration History](../dev/internals/optics-migration.md)
 - Optics ADR-0149: Damage-Scoped Frames on a Windowed Surface
 - Optics ADR-0150: SVG Vector Document Compiler
 - Optics ADR-0151: Caret Blink is a Phase, Not a Level

@@ -119,7 +119,7 @@ so a future import does not silently reach for the old path.
 
 ### 5. Documentation and Gates Follow the Same Release
 
-`docs/dev/build-and-run.md`, `setup.md`, `testing.md`, `packaging.md`,
+`docs/dev/guides/build-and-run.md`, `setup.md`, `testing.md`, `packaging.md`,
 `optics-dev-worktree.md`, `optics-migration.md`, `acceptance.md`,
 `how-to/install-and-package.md`, the glossary, README, and the derived rpath
 comments describe the shared-preferred default, the `static` feature, and the
@@ -198,6 +198,6 @@ comments describe the shared-preferred default, the `static` feature, and the
 
 - [ADR 0013: Synchronize with Optics v0.0.82](0013-synchronize-with-optics-v0.0.82-semantic-module-naming.md)
 - [ADR 0014: Optics Link Mode and Static Release Artifact](0014-optics-link-mode-and-static-release.md)
-- [Local Worktree](../dev/local-worktree.md)
-- [Build & Run Guide](../dev/build-and-run.md)
-- [Distribution Packaging](../dev/packaging.md)
+- [Local Worktree](../dev/guides/local-worktree.md)
+- [Build & Run Guide](../dev/guides/build-and-run.md)
+- [Distribution Packaging](../dev/guides/packaging.md)

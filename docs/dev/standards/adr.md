@@ -1,16 +1,8 @@
-# Architectural Decision Records (ADR) Standards
+# Architecture decision records
 
-This document establishes the qualification criteria, lifecycle progression, frontmatter schema, and canonical template for Architectural Decision Records (ADRs) in Arca.
+## 1. Scope
 
----
-
-## 1. Intent & Qualification (The 3-Question Test)
-
-To prevent ADR inflation and maintain a high-signal architectural record, author an ADR only if a proposal meets **at least two** of these criteria:
-
-1. **High Reversal Cost**: Would reversing this decision require multi-week refactoring or breaking public interfaces/protocols?
-2. **Cross-Boundary Blast Radius**: Does it alter subsystem boundaries, public API protocols (e.g. portal chooser JSON wire), data formats, or non-functional constraints (frame arena budget)?
-3. **Generates Binding Red-Lines**: Does it establish hard structural boundaries that developers and AI assistants must follow?
+Apply the [project decision criteria](../../governance.md#decisions). This standard defines the local record format and lifecycle.
 
 ### Anti-Patterns to Reject
 - **The Triviality Smear**: Authoring ADRs for routine implementation choices (e.g., adding a helper function or adjusting a color hex code).

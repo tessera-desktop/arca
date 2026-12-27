@@ -14,7 +14,7 @@ negative_knowledge: true
 - Date: 2026-11-24
 - Deciders: Arca Architecture Working Group
 - Consulted: Optics UI Maintainers
-- References: [Interaction Latency](../dev/interaction-latency.md), [ADR-0019](0019-explicit-test-resources.md)
+- References: [Interaction Latency](../dev/internals/interaction-latency.md), [ADR-0019](0019-explicit-test-resources.md)
 
 ---
 
@@ -154,5 +154,5 @@ the synchronous path does.
 
 - [ADR 0017: Root Test Architecture](0017-synchronize-with-optics-v0.0.86-and-root-test-architecture.md)
 - [ADR 0019: Explicit Test Resources](0019-explicit-test-resources.md)
-- [Interaction Latency](../dev/interaction-latency.md)
-- [Automated Testing](../dev/testing.md)
+- [Interaction Latency](../dev/internals/interaction-latency.md)
+- [Automated Testing](../dev/guides/testing.md)

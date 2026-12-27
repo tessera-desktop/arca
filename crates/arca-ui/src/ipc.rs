@@ -13,7 +13,7 @@ pub use arca_engine::ipc::{
 /// Wake the Optics main loop on a best-effort basis when a peer forwards an
 /// open request. Returns silently in headless tests where no run loop exists.
 fn wake_main_thread() {
-    let _ = optics_window::post_to_main_thread(|| {});
+    let _ = optics_app::Application::post(|| {});
 }
 
 /// Background IPC server instance for the active Arca window.

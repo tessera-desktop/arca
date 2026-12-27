@@ -214,6 +214,6 @@ the cache never rewrites a published texel.
 ## Links
 
 - [Synchronize with Optics v0.0.93](0030-synchronize-with-optics-v0.0.93-compositional-ui-and-style-scoping.md)
-- [Optics migration history](../dev/optics-migration.md)
+- [Optics migration history](../dev/internals/optics-migration.md)
 - [How to Inspect the UI with DevTools](../how-to/inspect-the-ui.md)
 - Optics [ADR-0195](https://github.com/ming2k/optics/blob/v0.0.96/docs/adr/0195-runtime-devtools-architecture-and-gating.md), [ADR-0193](https://github.com/ming2k/optics/blob/v0.0.96/docs/adr/0193-append-only-atlas-images-and-batched-text-flushes.md), [ADR-0194](https://github.com/ming2k/optics/blob/v0.0.96/docs/adr/0194-text-scaled-control-metrics-and-single-row-grid-tracks.md)

@@ -8,32 +8,31 @@
 //! an open overlay on Escape or an outside press (with a same-frame grace
 //! for the opening click), which these builders mirror back into app state.
 
-use arca_engine::config::ThemeMode;
+use arca_engine::{ViewMode, config::ThemeMode};
 use optics_ui::patterns::{MenuItem, PopupMenu};
-use optics_ui::{Align, CornerRadii, Frame, LayoutOpts, PlaceMode, PlaceOpts, Rect};
+use optics_ui::{Align, Color, CornerRadii, Frame, Insets, LayoutOpts, PlaceOpts, Rect, Style};
 
 use crate::app::{CTX_MENU_ID, SETTINGS_MENU_ID, SIDEBAR_MENU_ID, UiApp, VOLUME_MENU_ID};
-use crate::icons::ids;
+use crate::icons::{AssetId, IconSet, ids};
+use crate::layout::{CONTROL, INLINE_FORWARD, INLINE_UP};
 use crate::theme::Tones;
 
-/// Frosted popover body shared by both menus (tessera `popover` material:
-/// translucent surface with a 1 px hairline — without the lensing material, the painted
-/// edge is what separates the panel from the content beneath it).
-fn popover_opts(tones: &Tones, anchor: Rect) -> PlaceOpts {
+/// Opaque Tessera popover with a painted shadow.
+pub(crate) fn popover_opts(tones: &Tones, anchor: Rect) -> PlaceOpts {
     PlaceOpts {
-        mode: PlaceMode::Anchored,
-        rect: anchor,
         layout: LayoutOpts {
             gap: 2.0,
             padding: optics_ui::Insets::all(6.0),
             cross: Align::Stretch,
             bg: tones.popover,
-            corner_radii: CornerRadii::uniform(10.0),
+            border: tones.popover_border,
+            border_width: 1.0,
+            corner_radii: CornerRadii::uniform(12.0),
             shadow: tones.popover_shadow,
             min_width: 180.0,
             ..Default::default()
         },
-        ..Default::default()
+        ..PlaceOpts::anchored(anchor)
     }
 }
 
@@ -157,7 +156,11 @@ pub(crate) fn build_ctx_menu(app: &mut UiApp, f: &mut Frame, _tones: &Tones) {
         } else {
             "Restore".to_string()
         };
-        items.push(MenuItem::new(label).icon(icons.id(ids::RefreshCw)));
+        items.push(
+            MenuItem::new(label)
+                .icon(icons.id(ids::RefreshCw))
+                .disabled(app.state.is_purging_trash()),
+        );
         actions.push(Action::Restore);
 
         let purge_label = if names.len() > 1 {
@@ -165,11 +168,16 @@ pub(crate) fn build_ctx_menu(app: &mut UiApp, f: &mut Frame, _tones: &Tones) {
         } else {
             "Delete permanently".to_string()
         };
-        items.push(MenuItem::new(purge_label).icon(icons.id(ids::Trash)));
+        items.push(
+            MenuItem::new(purge_label)
+                .icon(icons.id(ids::Trash))
+                .disabled(app.state.is_purging_trash()),
+        );
         actions.push(Action::Purge(names));
     } else {
         items.push(
             MenuItem::new("Move to Trash")
+                .disabled(app.state.is_purging_trash())
                 .icon(icons.id(ids::Trash))
                 .shortcut("Delete"),
         );
@@ -197,30 +205,9 @@ pub(crate) fn build_ctx_menu(app: &mut UiApp, f: &mut Frame, _tones: &Tones) {
             Some(Action::Rename(name)) => {
                 app.begin_rename(name.clone());
             }
-            Some(Action::Copy) => {
-                app.state.yank_selected(arca_engine::TransferAction::Copy);
-                if let Some(payload) = app.state.clipboard_payload() {
-                    f.copy(&payload);
-                }
-            }
-            Some(Action::Cut) => {
-                app.state.yank_selected(arca_engine::TransferAction::Move);
-                if let Some(payload) = app.state.clipboard_payload() {
-                    f.copy(&payload);
-                }
-            }
-            Some(Action::Paste) => {
-                if let Some(text) = f.take_paste() {
-                    app.state.paste_text(&text);
-                } else {
-                    app.pending_paste = true;
-                    f.request_paste();
-                    if app.state.clipboard.is_some() {
-                        app.state.paste();
-                        app.pending_paste = false;
-                    }
-                }
-            }
+            Some(Action::Copy) => app.copy_files(f, arca_engine::TransferAction::Copy),
+            Some(Action::Cut) => app.copy_files(f, arca_engine::TransferAction::Move),
+            Some(Action::Paste) => app.paste_files(f),
             Some(Action::CopyPath(path)) => {
                 f.copy(path);
                 app.state.set_status("Path copied to clipboard".into());
@@ -236,7 +223,7 @@ pub(crate) fn build_ctx_menu(app: &mut UiApp, f: &mut Frame, _tones: &Tones) {
                 app.state.restore_selected();
             }
             Some(Action::Purge(names)) => {
-                app.state.purge_trash_ids(names);
+                app.state.begin_purge_trash_ids(names.clone());
             }
             Some(Action::Trash) => {
                 app.state.trash_selected();
@@ -291,7 +278,11 @@ pub(crate) fn build_sidebar_menu(app: &mut UiApp, f: &mut Frame, _tones: &Tones)
         items.push(MenuItem::separator());
         actions.push(Action::None);
 
-        items.push(MenuItem::new("Empty Trash").icon(icons.id(ids::Trash)));
+        items.push(
+            MenuItem::new("Empty Trash")
+                .icon(icons.id(ids::Trash))
+                .disabled(app.state.is_purging_trash()),
+        );
         actions.push(Action::EmptyTrash);
     }
 
@@ -310,7 +301,7 @@ pub(crate) fn build_sidebar_menu(app: &mut UiApp, f: &mut Frame, _tones: &Tones)
                 app.state.toggle_bookmark(&menu.path);
             }
             Some(Action::EmptyTrash) => {
-                app.state.empty_trash();
+                app.state.begin_empty_trash();
             }
             _ => {}
         }
@@ -419,9 +410,173 @@ pub(crate) fn build_volume_menu(app: &mut UiApp, f: &mut Frame, _tones: &Tones) 
     }
 }
 
-/// Appearance picker hanging off the toolbar settings button.
-pub(crate) fn build_settings_menu(app: &mut UiApp, f: &mut Frame, tones: &Tones) {
+const SECTION_HEIGHT: f32 = 22.0;
+const CHOICE_HEIGHT: f32 = 52.0;
+const SWITCH_PADDING: f32 = 4.0;
+
+fn section(f: &mut Frame, tones: &Tones, title: &str) {
+    f.row()
+        .height(SECTION_HEIGHT)
+        .padding_xy(8.0, 0.0)
+        .items_center()
+        .show(|f| {
+            f.text(title)
+                .size(12.0)
+                .weight(600.0)
+                .color(tones.muted)
+                .show();
+        });
+}
+
+/// The icon sits above a separate label, so "Columns" and "System" never
+/// compete with their icons for horizontal space.
+fn choice<T: Copy + Eq>(
+    f: &mut Frame,
+    tones: &Tones,
+    icons: IconSet,
+    title: &str,
+    current: T,
+    choices: [(T, AssetId, &str); 3],
+) -> Option<T> {
+    section(f, tones, title);
+    let mut changed = None;
+    f.grid(3)
+        .row_height(CHOICE_HEIGHT)
+        .col_gap(4.0)
+        .align(Align::Stretch)
+        .cross(Align::Stretch)
+        .show(|f| {
+            for (value, icon, label) in choices {
+                let selected = value == current;
+                let bg = if selected {
+                    tones.nav_selected
+                } else {
+                    Color::TRANSPARENT
+                };
+                let (response, ()) = f
+                    .column()
+                    .id_label(label, label)
+                    .gap(3.0)
+                    .align(Align::Center)
+                    .cross(Align::Center)
+                    .corner_radii(CornerRadii::uniform(8.0))
+                    .bg(bg)
+                    .style(
+                        Style::new()
+                            .with_bg_hover(if selected { bg } else { tones.row_hover })
+                            .with_bg_pressed(tones.nav_selected),
+                    )
+                    .show(|f| {
+                        icons.icon(f, icon, 18.0);
+                        f.text(label)
+                            .size(12.0)
+                            .weight(if selected { 600.0 } else { 400.0 })
+                            .show();
+                    });
+                if response.clicked {
+                    changed = Some(value);
+                }
+            }
+        });
+    changed
+}
+
+fn settings_items(app: &mut UiApp, f: &mut Frame, tones: &Tones) -> bool {
     let icons = app.icons;
+    let mut close = false;
+    if let Some(view) = choice(
+        f,
+        tones,
+        icons,
+        "View",
+        app.state.view_mode,
+        [
+            (ViewMode::Grid, ids::Grid, "Grid"),
+            (ViewMode::List, ids::List, "List"),
+            (ViewMode::Miller, ids::Columns, "Columns"),
+        ],
+    ) {
+        app.state.set_view_mode(view);
+        close = true;
+    }
+
+    // Switches carry their own checked state and leave the menu open.
+    f.column()
+        .cross(Align::Stretch)
+        .padding_xy(8.0, SWITCH_PADDING)
+        .gap(0.)
+        .show(|f| {
+            let mut hidden = app.state.show_hidden;
+            let mut thumbnails = app.state.show_thumbnails;
+            f.size_next(0.0, CONTROL);
+            if f.switch("Show hidden files", &mut hidden) {
+                app.state.toggle_hidden();
+            }
+            f.size_next(0.0, CONTROL);
+            if f.switch("Show thumbnails", &mut thumbnails) {
+                app.state.toggle_thumbnails();
+            }
+        });
+
+    if let Some(mode) = choice(
+        f,
+        tones,
+        icons,
+        "Theme",
+        app.state.theme,
+        [
+            (ThemeMode::System, ids::Monitor, "System"),
+            (ThemeMode::Light, ids::Sun, "Light"),
+            (ThemeMode::Dark, ids::Moon, "Dark"),
+        ],
+    ) {
+        app.state.set_theme(mode);
+        close = true;
+    }
+
+    section(f, tones, "Actions");
+    let mut action = |icon, label, shortcut, enabled| {
+        icons
+            .menu_action(f, icon, label, shortcut, enabled, tones)
+            .clicked
+    };
+    if app.single_tab_window() && action(ids::Plus, "New tab", "Ctrl+T", true) {
+        app.new_tab();
+        close = true;
+    }
+    if app.viewport.0 < INLINE_FORWARD
+        && action(
+            ids::ArrowRight,
+            "Forward",
+            "Alt+→",
+            app.state.can_go_forward(),
+        )
+    {
+        app.go_forward();
+        close = true;
+    }
+    if app.viewport.0 < INLINE_UP
+        && action(
+            ids::ArrowUp,
+            "Parent folder",
+            "Alt+↑",
+            std::path::Path::new(app.state.display_path())
+                .parent()
+                .is_some(),
+        )
+    {
+        app.go_up();
+        close = true;
+    }
+    if action(ids::RefreshCw, "Refresh", "F5", true) {
+        app.state.refresh();
+        close = true;
+    }
+    close
+}
+
+/// Secondary actions, presentation and appearance share one menu.
+pub(crate) fn build_settings_menu(app: &mut UiApp, f: &mut Frame, tones: &Tones) {
     let Some(mut menu) = app.settings_menu.take() else {
         // Toggled off this frame: keep the optics-ui overlay in sync.
         if f.place_is_open(SETTINGS_MENU_ID) {
@@ -433,36 +588,45 @@ pub(crate) fn build_settings_menu(app: &mut UiApp, f: &mut Frame, tones: &Tones)
         return;
     }
 
-    let mut keep_open = true;
-    f.place(SETTINGS_MENU_ID, &popover_opts(tones, menu.anchor), |f| {
-        for (mode, icon, label) in [
-            (ThemeMode::System, ids::Monitor, "System"),
-            (ThemeMode::Light, ids::Sun, "Light"),
-            (ThemeMode::Dark, ids::Moon, "Dark"),
-        ] {
-            if icons.selectable(f, icon, label, app.state.theme == mode) {
-                app.state.set_theme(mode);
-                keep_open = false;
-            }
-        }
-        f.separator();
-        // Toggle row using the built-in Optics v0.0.94 Check glyph; toggling
-        // keeps the popup open.
-        let item = f
-            .item("Show thumbnails")
-            .selected(app.state.show_thumbnails)
-            .height(30.0);
-        let clicked = if app.state.show_thumbnails {
-            item.icon(optics_ui::Icon::Check, 16.0).show().clicked
+    let mut opts = popover_opts(tones, menu.anchor);
+    opts.anchor_align = Align::Center;
+    opts.bounds = Rect {
+        x: 8.0,
+        y: 8.0,
+        w: app.viewport.0 - 16.0,
+        h: app.viewport.1 - 16.0,
+    };
+    opts.rect.y += 6.0;
+    opts.layout.width = 268.0_f32.min(opts.bounds.w);
+    opts.layout.padding = Insets::all(8.0);
+    opts.layout.border_width = 0.0;
+    opts.layout.border = Color::TRANSPARENT;
+    let room = app.viewport.1 - opts.rect.y - opts.rect.h - 24.0;
+    // Three headings, two choice rows and one pair of switches.
+    let gap = opts.layout.gap;
+    let groups =
+        3. * SECTION_HEIGHT + 2. * CHOICE_HEIGHT + 2. * (CONTROL + SWITCH_PADDING) + 5. * gap;
+    let actions = 1.0
+        + f32::from(app.single_tab_window())
+        + f32::from(app.viewport.0 < INLINE_FORWARD)
+        + f32::from(app.viewport.0 < INLINE_UP);
+    let content_height = groups + actions * (CONTROL + gap);
+    let mut close = false;
+    f.place(SETTINGS_MENU_ID, &opts, |f| {
+        if room < content_height {
+            f.scroll_area("settings-scroll")
+                .height(room.max(80.0))
+                .show(|f| {
+                    f.column().cross(Align::Stretch).gap(gap).show(|f| {
+                        close = settings_items(app, f, tones);
+                    });
+                });
         } else {
-            item.show().clicked
-        };
-        if clicked {
-            app.state.toggle_thumbnails();
+            close = settings_items(app, f, tones);
         }
     });
 
-    if keep_open {
+    if !close {
         app.settings_menu = Some(menu);
     } else {
         f.place_close(SETTINGS_MENU_ID);

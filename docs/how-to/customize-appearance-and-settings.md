@@ -5,13 +5,24 @@ set default listing modes, and manage configuration keys for Arca.
 
 ---
 
+## Find a Quick Setting
+
+Open **View and appearance** on the right of the toolbar.
+
+- **View** controls the layout, hidden files, and thumbnails. Both switches
+  keep the menu open so you can adjust them together.
+- **Theme** lets you follow the system or choose a light or dark appearance.
+- **Actions** includes **Refresh** (`F5`) and **New tab** (`Ctrl+T`) when the
+  tab strip is hidden in a single-tab browser window. In narrow windows,
+  **Forward** and **Parent folder** move here from the toolbar.
+
 ## Switch Color Themes
 
 Arca natively follows the Wayland system color preference (light or dark), but you
 can override this setting manually:
 
-1. Click the **Settings** (gear) button on the right side of the toolbar.
-2. An appearance menu opens with three choices:
+1. Click the **View and appearance** (sliders) button on the right side of the toolbar.
+2. Under **Theme**, choose one of the following options.
    - **System** — Follows the Wayland compositor preference (e.g., via
      `xdg-desktop-portal` settings) live without restarting.
    - **Light** — Forces the Tessera light color scheme.
@@ -24,8 +35,10 @@ can override this setting manually:
 
 ## Toggle Thumbnail Generation
 
-Thumbnails for images and music album art are generated off-thread to ensure 60+ FPS
-scrolling. To toggle thumbnails:
+Open the **View and appearance** menu and toggle **Show thumbnails**. The same menu lets you
+toggle **Show hidden files** (`Ctrl+H`) and refresh the folder (`F5`).
+
+You can also configure thumbnails in the settings file.
 
 1. Open `~/.config/arca/arca.conf` in your text editor.
 2. Set `show_thumbnails`:
@@ -34,7 +47,7 @@ scrolling. To toggle thumbnails:
    ```
 3. When set to `false`, Arca displays lightweight generic MIME icons instead of
    decoding image pixels or audio tags. This is useful on low-power devices or
-   metered storage.
+   metered storage. Explicit `Space` previews still work.
 
 ---
 
@@ -43,8 +56,7 @@ scrolling. To toggle thumbnails:
 Arca opens folders in **Grid** view by default. To choose Grid, List, or Miller
 column view instead (see [View Modes Reference](../reference/view-modes.md)):
 
-1. In the toolbar, click your preferred view button (**Grid**, **List**, or
-   **Miller**).
+1. Open the **View and appearance** menu and choose **Grid**, **List**, or **Columns** (Miller).
 2. Arca automatically remembers the last active view mode in `arca.conf`:
    ```ini
    view = miller

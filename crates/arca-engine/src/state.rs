@@ -23,6 +23,8 @@ use crate::path;
 use crate::trash;
 use crate::watch::{FsWatcher, WakeFn};
 
+mod trash_jobs;
+
 /// The engine's clipboard is the XDG transfer payload itself: one type for
 /// `Ctrl+C`/`Ctrl+X` staging and for drop payloads, so the two paths can
 /// never drift apart again.
@@ -33,6 +35,7 @@ pub use arca_xdg::clipboard::{FileClipboard as Clipboard, TransferAction};
 struct PendingNavigation {
     tab_id: u64,
     target: String,
+    select_name: Option<String>,
     history: HistoryUpdate,
     started: std::time::Instant,
     result: std::sync::mpsc::Receiver<std::io::Result<Vec<Entry>>>,
@@ -100,6 +103,8 @@ pub struct AppState {
 
     config_file: String,
     pub watcher: Option<FsWatcher>,
+    fs_wake: Option<WakeFn>,
+    pending_purge: Option<trash_jobs::PendingPurge>,
 
     /// Lazily built `.trashinfo` index for the current Trash listing.
     ///
@@ -168,7 +173,7 @@ impl TabState {
     /// Recompute the derived index caches from the authoritative names.
     ///
     /// Must run after any change to `entries`, `filter`, `file_filter`, the
-    /// sort order, or the selection itself. Names that are no longer visible
+    /// sort order, or selection names without a known index. Names that are no longer visible
     /// are dropped, keeping `selected_names` a subset of the visible set.
     /// Selection is always a subset of the visible set, and the cursor is
     /// always a member of the selection: names hidden by the filter are
@@ -336,6 +341,8 @@ impl AppState {
             auto_mount_removable: cfg.auto_mount_removable,
             config_file,
             watcher: FsWatcher::new().ok(),
+            fs_wake: None,
+            pending_purge: None,
             trash_index: None,
             trash_root: None,
             pending_navigation: None,
@@ -389,6 +396,8 @@ impl AppState {
             auto_mount_removable: cfg.auto_mount_removable,
             config_file,
             watcher: FsWatcher::new().ok(),
+            fs_wake: None,
+            pending_purge: None,
             trash_index: None,
             trash_root,
             pending_navigation: None,
@@ -438,6 +447,18 @@ impl AppState {
 
     pub fn cwd(&self) -> &str {
         &self.active_tab().cwd
+    }
+
+    /// Path shown by the location bar and sidebar. File operations always use
+    /// `cwd()` until the worker publishes the corresponding listing.
+    pub fn display_path(&self) -> &str {
+        self.navigation_target().unwrap_or_else(|| self.cwd())
+    }
+
+    fn pending_push(&self) -> bool {
+        self.pending_navigation.as_ref().is_some_and(|nav| {
+            nav.tab_id == self.active_tab_id() && nav.history == HistoryUpdate::Push
+        })
     }
 
     pub fn read_error(&self) -> Option<&str> {
@@ -556,7 +577,7 @@ impl AppState {
                 path::resolve(self.cwd(), target)
             };
         if !entry::dir_exists(&resolved) {
-            // A `file://` URI (e.g. `OpenURI` for `x-scheme-handler/file`) may
+            // A `file://` URI (e.g. from `Exec=arca %U` or `OpenURI`) may
             // point to a regular file; reveal its parent directory instead of
             // failing with "Not a directory".
             if decoded_uri.is_some()
@@ -582,7 +603,7 @@ impl AppState {
         // bumping the generation also tells the worker to skip its read.
         self.cancel_navigation();
         let listing = entry::read_dir(path, self.show_hidden, self.sort_key, self.sort_ascending);
-        self.apply_listing(self.active_tab, path, listing);
+        self.apply_listing(self.active_tab, path, listing, None);
     }
 
     /// Apply a directory listing to one tab, whether it came from a
@@ -592,9 +613,20 @@ impl AppState {
         tab_index: usize,
         path: &str,
         listing: std::io::Result<Vec<Entry>>,
+        select_name: Option<&str>,
     ) {
         let Some(tab) = self.tabs.get_mut(tab_index) else {
             return;
+        };
+        // In columns, returning one level should reveal the branch just left.
+        let old = std::path::Path::new(&tab.cwd);
+        let returning_from = if self.view_mode == ViewMode::Miller
+            && tab_index == self.active_tab
+            && old.parent() == Some(std::path::Path::new(path))
+        {
+            old.file_name().and_then(|n| n.to_str()).map(str::to_owned)
+        } else {
+            None
         };
         tab.cwd = path.to_string();
         tab.filter.clear();
@@ -612,10 +644,28 @@ impl AppState {
         // *re-read* of the same directory goes through `refresh` instead,
         // which preserves selection by name.
         tab.clear_selection_names();
-        let visible = self.visible_in_tab(tab_index);
-        self.tabs[tab_index].resync_selection(&visible);
+        // No names remain to resolve. Building a set of every visible name
+        // here would put an O(n log n) pass back on the UI thread.
+        tab.resync_selection(&[]);
 
         if tab_index == self.active_tab {
+            // A side-column click names the desired row explicitly, even
+            // when going up would normally reselect the directory we left.
+            if let Some(name) = select_name.or(returning_from.as_deref()) {
+                let matches = |entry: &Entry| {
+                    entry.name == name && (select_name.is_some() || entry.navigable)
+                };
+                let row = if self.has_active_filter() {
+                    self.visible()
+                        .into_iter()
+                        .position(|i| matches(&self.entries()[i]))
+                } else {
+                    self.entries().iter().position(matches)
+                };
+                if let Some(row) = row {
+                    self.select_visible(row);
+                }
+            }
             self.rebuild_miller_columns();
             self.rebuild_trash_index();
         }
@@ -633,8 +683,8 @@ impl AppState {
 
     /// Start reading a directory off the UI thread.
     ///
-    /// Returns `true` once the request is accepted. The caller keeps painting
-    /// the previous listing and calls [`Self::poll_navigation`] each frame;
+    /// Returns `true` once the request is accepted. The caller can show
+    /// [`Self::display_path`] and calls [`Self::poll_navigation`] each frame;
     /// [`Self::is_navigating`] tells the host to request another frame. A
     /// newer request replaces the older one, so only the last navigation can
     /// publish a listing.
@@ -647,11 +697,17 @@ impl AppState {
         // The directory probe and read happen in the worker: even a `stat`
         // can block on an unresponsive mount. History is recorded only after
         // the read succeeds.
-        self.begin_set_dir(resolved, HistoryUpdate::Push)
+        self.begin_set_dir(resolved, HistoryUpdate::Push, None)
     }
 
     /// Asynchronous [`Self::go_back`].
     pub fn begin_go_back(&mut self) -> bool {
+        // Back from a visible, uncommitted destination restores the current
+        // listing immediately. It must not skip a history entry.
+        if self.pending_push() {
+            self.cancel_navigation();
+            return true;
+        }
         self.begin_history_step(-1)
     }
 
@@ -680,7 +736,7 @@ impl AppState {
         else {
             return false;
         };
-        self.begin_set_dir(path, HistoryUpdate::Step(steps))
+        self.begin_set_dir(path, HistoryUpdate::Step(steps), None)
     }
 
     fn apply_history(&mut self, tab_index: usize, update: HistoryUpdate, target: &str) {
@@ -695,19 +751,32 @@ impl AppState {
 
     /// Asynchronous [`Self::go_up`].
     pub fn begin_go_up(&mut self) -> bool {
-        let parent = path::parent(self.cwd());
-        if parent == self.cwd() {
+        let parent = path::parent(self.display_path());
+        if parent == self.display_path() {
             return false;
         }
         self.begin_navigate(&parent)
     }
 
-    fn cancel_navigation(&mut self) {
+    /// Supersede the outstanding directory read without moving history.
+    pub fn cancel_navigation(&mut self) {
         self.nav_generation.fetch_add(1, Ordering::Relaxed);
-        self.pending_navigation = None;
+        if self.pending_navigation.take().is_some()
+            && self
+                .status
+                .as_deref()
+                .is_some_and(|s| s.starts_with("Loading "))
+        {
+            self.status = None;
+        }
     }
 
-    fn begin_set_dir(&mut self, path: String, history: HistoryUpdate) -> bool {
+    fn begin_set_dir(
+        &mut self,
+        path: String,
+        history: HistoryUpdate,
+        select_name: Option<String>,
+    ) -> bool {
         let tab_index = self.active_tab;
         crate::telemetry::counter("nav.started", 1);
         if self.pending_navigation.is_some() {
@@ -725,11 +794,18 @@ impl AppState {
         let spawned = std::thread::Builder::new()
             .name("arca-navigation".into())
             .spawn(move || {
-                if generation_handle.load(Ordering::Relaxed) != generation {
+                let cancelled = || generation_handle.load(Ordering::Relaxed) != generation;
+                if cancelled() {
                     return;
                 }
-                let listing = entry::read_dir(&thread_path, show_hidden, sort_key, sort_ascending);
-                if generation_handle.load(Ordering::Relaxed) == generation {
+                let listing = entry::read_dir_cancellable(
+                    &thread_path,
+                    show_hidden,
+                    sort_key,
+                    sort_ascending,
+                    cancelled,
+                );
+                if !cancelled() {
                     let _ = tx.send(listing);
                 }
             });
@@ -739,7 +815,7 @@ impl AppState {
             let listing = entry::read_dir(&path, show_hidden, sort_key, sort_ascending);
             if let Ok(entries) = listing {
                 self.apply_history(tab_index, history, &path);
-                self.apply_listing(tab_index, &path, Ok(entries));
+                self.apply_listing(tab_index, &path, Ok(entries), select_name.as_deref());
             } else {
                 self.set_status(format!("Cannot open {path}"));
             }
@@ -749,12 +825,22 @@ impl AppState {
         self.pending_navigation = Some(PendingNavigation {
             tab_id,
             target: path.clone(),
+            select_name,
             history,
             started: std::time::Instant::now(),
             result: rx,
         });
         self.set_status(format!("Loading {path}…"));
         true
+    }
+
+    /// Target of the current tab's pending read. Other tabs can still finish
+    /// in the background without taking over the active location editor.
+    pub fn navigation_target(&self) -> Option<&str> {
+        self.pending_navigation
+            .as_ref()
+            .filter(|nav| nav.tab_id == self.active_tab_id())
+            .map(|nav| nav.target.as_str())
     }
 
     /// Whether a directory read is in flight.
@@ -789,7 +875,12 @@ impl AppState {
                     return false;
                 };
                 self.apply_history(index, pending.history, &pending.target);
-                self.apply_listing(index, &pending.target, Ok(entries));
+                self.apply_listing(
+                    index,
+                    &pending.target,
+                    Ok(entries),
+                    pending.select_name.as_deref(),
+                );
                 true
             }
             Ok(Err(error))
@@ -844,7 +935,7 @@ impl AppState {
     }
 
     pub fn can_go_back(&self) -> bool {
-        self.active_tab().history.can_go_back()
+        self.active_tab().history.can_go_back() || self.pending_push()
     }
 
     pub fn can_go_forward(&self) -> bool {
@@ -952,8 +1043,9 @@ impl AppState {
         }
     }
 
-    /// Register a wake callback with the filesystem watcher.
+    /// Wake the host on filesystem changes and background Trash completion.
     pub fn set_fs_event_listener(&mut self, wake_fn: Option<WakeFn>) {
+        self.fs_wake = wake_fn.clone();
         if let Some(watcher) = &self.watcher {
             watcher.set_wake_fn(wake_fn);
         }
@@ -962,10 +1054,15 @@ impl AppState {
     /// Process any pending filesystem events and update directory state accordingly.
     /// Returns true if any directory was refreshed.
     pub fn drain_fs_events(&mut self) -> bool {
-        let changed_paths = match &self.watcher {
+        let mut changed_paths = match &self.watcher {
             Some(w) => w.drain(),
             None => return false,
         };
+        // A large purge produces bursts of notifications. Rebuilding the
+        // .trashinfo index for each would move the work back onto the UI.
+        if let Some(job) = &self.pending_purge {
+            changed_paths.retain(|path| !path.starts_with(&job.root));
+        }
         if changed_paths.is_empty() {
             return false;
         }
@@ -1439,6 +1536,9 @@ impl AppState {
         let Some(tab) = self.tabs.get(tab_index) else {
             return Vec::new();
         };
+        if tab.filter.trim().is_empty() && self.file_filter.is_none() {
+            return (0..tab.entries.len()).collect();
+        }
         let query = tab.filter.trim().to_lowercase();
         tab.entries
             .iter()
@@ -1468,11 +1568,22 @@ impl AppState {
         self.sync_miller_selection();
     }
 
+    /// Whether displayed row numbers require a filtered index mapping.
+    pub fn has_active_filter(&self) -> bool {
+        !self.filter().trim().is_empty() || self.file_filter.is_some()
+    }
+
+    fn entry_index(&self, row: usize) -> Option<usize> {
+        if self.has_active_filter() {
+            self.visible().get(row).copied()
+        } else {
+            (row < self.entries().len()).then_some(row)
+        }
+    }
+
     /// The primary selected entry (active cursor), resolved through the filter.
     pub fn selected_entry(&self) -> Option<&Entry> {
-        let visible = self.visible();
-        let idx = *visible.get(self.selected()?)?;
-        self.entries().get(idx)
+        self.entries().get(self.entry_index(self.selected()?)?)
     }
 
     /// Absolute path of the primary selected entry.
@@ -1519,7 +1630,11 @@ impl AppState {
 
     /// Move the selection cursor, optionally extending the selection range (Shift+Arrow).
     pub fn move_selection_ext(&mut self, delta: i64, extend_selection: bool) {
-        let count = self.visible().len();
+        let count = if self.has_active_filter() {
+            self.visible().len()
+        } else {
+            self.entries().len()
+        };
         if count == 0 {
             self.clear_selection();
             return;
@@ -1544,22 +1659,23 @@ impl AppState {
 
     /// Select a single visible index, clearing others and setting anchor.
     pub fn select_visible(&mut self, index: usize) {
-        let visible = self.visible();
-        let name = visible
-            .get(index)
-            .and_then(|&entry_idx| self.entries().get(entry_idx))
-            .map(|entry| entry.name.clone());
+        // The row and its name are both known. Updating the caches together
+        // avoids building a tree of every filename on each click or arrow.
+        let Some(entry) = self.entry_index(index) else {
+            self.clear_selection();
+            return;
+        };
         let tab = &mut self.tabs[self.active_tab];
-        match name {
-            Some(name) => {
-                tab.selected_names = BTreeSet::from([name.clone()]);
-                tab.cursor_name = Some(name.clone());
-                tab.anchor_name = Some(name);
-            }
-            None => tab.clear_selection_names(),
+        let name = &tab.entries[entry].name;
+        tab.selected_names = BTreeSet::from([name.clone()]);
+        tab.cursor_name = Some(name.clone());
+        tab.anchor_name = Some(name.clone());
+        tab.selected_indices = BTreeSet::from([index]);
+        tab.selected = Some(index);
+        tab.anchor = Some(index);
+        if let Some(column) = tab.miller_columns.last_mut() {
+            column.selected = Some(entry);
         }
-        tab.resync_selection(&visible);
-        self.sync_miller_selection();
     }
 
     /// Toggle selection of a visible item (Ctrl+Click).
@@ -1672,12 +1788,37 @@ impl AppState {
         self.sync_miller_selection();
     }
 
-    /// Clear all selection.
-    pub fn clear_selection(&mut self) {
+    /// Selected positions in the current filtered listing.
+    pub fn selected_indices(&self) -> &BTreeSet<usize> {
+        &self.active_tab().selected_indices
+    }
+
+    /// Apply a batch selection in visible order, resolving filtered rows just once.
+    pub fn select_visible_indices(&mut self, indices: BTreeSet<usize>) -> bool {
+        if self.active_tab().selected_indices == indices {
+            return false;
+        }
         let visible = self.visible();
         let tab = &mut self.tabs[self.active_tab];
         tab.clear_selection_names();
+        for index in indices {
+            if let Some(&entry) = visible.get(index) {
+                let name = &tab.entries[entry].name;
+                tab.selected_names.insert(name.clone());
+                tab.cursor_name = Some(name.clone());
+            }
+        }
+        tab.anchor_name = tab.cursor_name.clone();
         tab.resync_selection(&visible);
+        self.sync_miller_selection();
+        true
+    }
+
+    /// Clear all selection.
+    pub fn clear_selection(&mut self) {
+        let tab = &mut self.tabs[self.active_tab];
+        tab.clear_selection_names();
+        tab.resync_selection(&[]);
         self.sync_miller_selection();
     }
 
@@ -1772,11 +1913,10 @@ impl AppState {
             .collect::<Vec<_>>();
         paths.reverse();
 
-        let current_entries = self.entries().to_vec();
         let mut columns = Vec::with_capacity(paths.len());
         for (index, dir) in paths.iter().enumerate() {
             let entries = if dir == &cwd {
-                current_entries.clone()
+                self.entries().to_vec()
             } else {
                 entry::read_dir(dir, self.show_hidden, self.sort_key, self.sort_ascending)
                     .unwrap_or_default()
@@ -1788,7 +1928,7 @@ impl AppState {
                     .and_then(|name| entries.iter().position(|item| item.name == name))
             } else {
                 self.selected()
-                    .and_then(|visible| self.visible().get(visible).copied())
+                    .and_then(|visible| self.entry_index(visible))
             };
             columns.push(MillerColumn {
                 path: dir.clone(),
@@ -1850,7 +1990,7 @@ impl AppState {
     fn sync_miller_selection(&mut self) {
         let selected = self
             .selected()
-            .and_then(|visible| self.visible().get(visible).copied());
+            .and_then(|visible| self.entry_index(visible));
         if let Some(column) = self.tabs[self.active_tab].miller_columns.last_mut() {
             column.selected = selected;
         }
@@ -1887,20 +2027,25 @@ impl AppState {
         self.open_child_with_token(name, None);
     }
 
-    /// Activate an item from any Miller column. Directories become the active
-    /// location immediately; a file in an ancestor column first makes that
-    /// directory active and selects the file for preview/open actions.
+    /// Centre the clicked listing and select its row when the read completes.
+    /// The name travels with the request, so superseding it discards both.
+    pub fn begin_activate_miller_item(&mut self, directory: &str, name: &str) -> bool {
+        self.begin_set_dir(
+            directory.to_owned(),
+            HistoryUpdate::Push,
+            Some(name.to_owned()),
+        )
+    }
+
+    /// Synchronous counterpart of [`Self::begin_activate_miller_item`].
     pub fn activate_miller_item(&mut self, directory: &str, name: &str) {
-        let target = entry::child_path(directory, name);
-        if entry::dir_exists(&target) {
-            self.navigate(&target);
-            return;
-        }
         if self.cwd() != directory {
             self.navigate(directory);
         }
-        self.select_by_name(name);
-        self.sync_miller_selection();
+        if self.cwd() == directory {
+            self.select_by_name(name);
+            self.sync_miller_selection();
+        }
     }
 
     /// Create a folder in cwd, select it, and return its name (the UI then
@@ -1951,6 +2096,10 @@ impl AppState {
 
     /// Move all selected entries to the trash (atomic batch undo transaction).
     pub fn trash_selected(&mut self) {
+        if self.is_purging_trash() {
+            self.set_status("Wait for Trash cleanup to finish".into());
+            return;
+        }
         let paths = self.selected_paths();
         if paths.is_empty() {
             return;
@@ -1991,6 +2140,10 @@ impl AppState {
 
     /// Undo the most recent reversible file operation.
     pub fn undo(&mut self) {
+        if self.is_purging_trash() && self.undo_stack.undo_affects_trash() {
+            self.set_status("Wait for Trash cleanup to finish".into());
+            return;
+        }
         match self.undo_stack.undo() {
             Ok(msg) => {
                 self.set_status(msg);
@@ -2002,6 +2155,10 @@ impl AppState {
 
     /// Redo the most recently undone file operation.
     pub fn redo(&mut self) {
+        if self.is_purging_trash() && self.undo_stack.redo_affects_trash() {
+            self.set_status("Wait for Trash cleanup to finish".into());
+            return;
+        }
         match self.undo_stack.redo() {
             Ok(msg) => {
                 self.set_status(msg);
@@ -2219,7 +2376,7 @@ impl AppState {
         if completed_any {
             self.refresh();
         }
-        completed_any
+        self.poll_purge() || completed_any
     }
 
     // ---- bookmarks & theme ----------------------------------------------
@@ -2292,16 +2449,13 @@ impl AppState {
 
     // ---- Trash -----------------------------------------------------------
 
-    /// Every item currently in the user's home Trash, newest first.
+    /// Items in the browsed Trash, defaulting to the configured home Trash.
     ///
     /// The sidebar opens `…/Trash/files`, so the listing itself only holds
     /// bare file names. The original location and deletion date live in the
     /// companion `.trashinfo` records and are surfaced from here.
     pub fn trash_items(&self) -> Vec<trash::TrashItem> {
-        match &self.trash_root {
-            Some(root) => trash::list_trash_in_root(root).unwrap_or_default(),
-            None => trash::list_trash().unwrap_or_default(),
-        }
+        trash::list_trash_in_root(&self.item_trash_root()).unwrap_or_default()
     }
 
     /// The `.trashinfo` record backing a trash listing row, if `name` is a
@@ -2318,11 +2472,14 @@ impl AppState {
 
     /// Whether the active tab is showing a Trash listing.
     pub fn is_showing_trash(&self) -> bool {
-        trash::is_trash_files_dir(Path::new(self.cwd()))
+        self.listed_trash_root().is_some()
     }
 
     /// Restore the given trash ids. Returns how many were restored.
     pub fn restore_trash_ids(&mut self, ids: &[String]) -> usize {
+        if self.is_purging_trash() {
+            return 0;
+        }
         let restored = self
             .trash_items()
             .into_iter()
@@ -2339,52 +2496,6 @@ impl AppState {
             self.set_status("Could not restore the selection".into());
         }
         restored
-    }
-
-    /// Permanently delete everything in the home Trash. Returns the count.
-    pub fn empty_trash(&mut self) -> usize {
-        let count = match &self.trash_root {
-            Some(_) => {
-                let items = self.trash_items();
-                let count = items.len();
-                for item in &items {
-                    let _ = trash::purge_trash_item(item);
-                }
-                count
-            }
-            None => trash::empty_trash().unwrap_or(0),
-        };
-        self.set_status(format!("Emptied Trash ({count} items deleted)"));
-        self.refresh();
-        count
-    }
-
-    /// Whether `path` is the Trash configured for this state (root or
-    /// `files/`) — the sidebar offers "Empty Trash" there.
-    #[must_use]
-    pub fn is_trash_location(&self, path: &str) -> bool {
-        let path = Path::new(path);
-        if let Some(root) = &self.trash_root {
-            return path == root || path == root.join("files");
-        }
-        trash::is_trash_files_dir(path)
-            || path == Path::new(&trash::home_trash_root())
-            || path == Path::new(&trash::home_trash_files_dir())
-    }
-
-    /// Permanently delete the given trash ids. Returns how many were purged.
-    pub fn purge_trash_ids(&mut self, ids: &[String]) -> usize {
-        let purged = self
-            .trash_items()
-            .into_iter()
-            .filter(|item| ids.contains(&item.id))
-            .filter(|item| trash::purge_trash_item(item).is_ok())
-            .count();
-        if purged > 0 {
-            self.set_status(format!("Permanently deleted {purged} item(s)"));
-            self.refresh();
-        }
-        purged
     }
 
     /// Restore every selected item when the tab shows the Trash.
@@ -2532,7 +2643,7 @@ mod tests {
         assert_eq!(
             state.cwd(),
             dir.to_str().unwrap(),
-            "old listing stays visible"
+            "file operations keep the committed directory until publication"
         );
 
         wait_for_navigation(&mut state);
@@ -2547,6 +2658,21 @@ mod tests {
         );
         assert!(!state.is_navigating());
         assert!(state.status.is_none(), "the loading status is cleared");
+    }
+
+    #[test]
+    fn back_cancels_pending_destination_without_skipping_the_current_folder() {
+        let (dir, mut state) = fixture();
+        let child = dir.join("sub");
+        assert!(state.begin_navigate(child.to_str().unwrap()));
+        assert_eq!(state.display_path(), child.to_str().unwrap());
+        assert_eq!(state.cwd(), dir.to_str().unwrap());
+        assert!(state.can_go_back());
+        assert!(state.begin_go_back());
+        assert!(!state.poll_navigation());
+        assert_eq!(state.display_path(), state.cwd());
+        assert!(!state.can_go_back());
+        assert!(state.status.is_none());
     }
 
     #[test]
@@ -3098,6 +3224,42 @@ mod tests {
         assert!(!s.move_tab(0, 0));
         assert!(!s.move_tab(0, s.tabs().len()));
         assert!(!s.move_tab(s.tabs().len(), 0));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn miller_side_selection_follows_only_the_committed_listing() {
+        let (dir, mut s) = fixture();
+        let root = dir.to_str().unwrap();
+        std::fs::create_dir(dir.join("sibling")).unwrap();
+        s.set_view_mode(ViewMode::Miller);
+        s.navigate("sub");
+        assert!(s.begin_activate_miller_item(root, "sibling"));
+        wait_for_navigation(&mut s);
+        assert_eq!(s.cwd(), root);
+        assert_eq!(s.selected_entry_names(), ["sibling"]);
+        assert_eq!(s.miller_columns().last().unwrap().selected, s.selected());
+        s.navigate("sub");
+        assert!(s.begin_activate_miller_item(root, "sibling"));
+        assert!(s.begin_navigate(root));
+        wait_for_navigation(&mut s);
+        assert_eq!(s.selected_entry_names(), ["sub"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn miller_async_up_reselects_only_the_directory_just_left() {
+        let (dir, mut s) = fixture();
+        s.set_view_mode(ViewMode::Miller);
+        s.navigate("sub");
+        assert!(s.begin_go_up());
+        wait_for_navigation(&mut s);
+        assert_eq!(s.selected_entry_names(), ["sub"]);
+        assert_eq!(s.miller_columns().last().unwrap().selected, s.selected());
+        s.set_view_mode(ViewMode::List);
+        s.navigate("sub");
+        s.go_up();
+        assert_eq!(s.selected_count(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

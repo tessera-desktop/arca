@@ -79,10 +79,24 @@ pub fn read_dir(
     key: SortKey,
     ascending: bool,
 ) -> io::Result<Vec<Entry>> {
+    read_dir_cancellable(path, show_hidden, key, ascending, || false)
+}
+
+/// Stop a superseded navigation before probing the rest of a large folder.
+pub(crate) fn read_dir_cancellable(
+    path: &str,
+    show_hidden: bool,
+    key: SortKey,
+    ascending: bool,
+    cancelled: impl Fn() -> bool,
+) -> io::Result<Vec<Entry>> {
     let _span = crate::telemetry::span("fs.read_dir");
     crate::telemetry::span::note_ui_blocking_io();
     let mut entries = Vec::new();
     for item in std::fs::read_dir(path)? {
+        if cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         let item = item?;
         let name: String = item.file_name().to_string_lossy().into();
         if name == "." || name == ".." {
@@ -114,7 +128,7 @@ pub fn read_dir(
         let mime_type = if navigable {
             "inode/directory".to_string()
         } else {
-            crate::mime::guess_mime_type(&item.path())
+            crate::mime::default_database().guess_file_mime_type(&item.path())
         };
 
         entries.push(Entry {
@@ -133,6 +147,9 @@ pub fn read_dir(
         });
     }
 
+    if cancelled() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
     sort_entries(&mut entries, key, ascending);
     Ok(entries)
 }
@@ -140,6 +157,17 @@ pub fn read_dir(
 /// In-place sort: directories always before files, then the chosen key;
 /// ties (and `Name`) fall back to case-insensitive name order.
 pub fn sort_entries(entries: &mut [Entry], key: SortKey, ascending: bool) {
+    // Name order is the common case. Fold each name once, including when
+    // comparing otherwise equal Unicode names in descending order.
+    if key == SortKey::Name {
+        if ascending {
+            entries.sort_by_cached_key(|e| (!e.navigable, e.name.to_lowercase()));
+        } else {
+            entries
+                .sort_by_cached_key(|e| (!e.navigable, std::cmp::Reverse(e.name.to_lowercase())));
+        }
+        return;
+    }
     entries.sort_by(|a, b| {
         match (a.navigable, b.navigable) {
             (true, false) => return std::cmp::Ordering::Less,
@@ -147,15 +175,11 @@ pub fn sort_entries(entries: &mut [Entry], key: SortKey, ascending: bool) {
             _ => {}
         }
         let ord = match key {
-            SortKey::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            SortKey::Name => unreachable!(),
             SortKey::Size => a.size.cmp(&b.size),
             SortKey::Mtime => a.mtime.cmp(&b.mtime),
         };
-        let ord = if ord == std::cmp::Ordering::Equal && key != SortKey::Name {
-            a.name.to_lowercase().cmp(&b.name.to_lowercase())
-        } else {
-            ord
-        };
+        let ord = ord.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
         if ascending { ord } else { ord.reverse() }
     });
 }
@@ -201,6 +225,25 @@ mod tests {
         sort_entries(&mut v, SortKey::Name, true);
         let names: Vec<&str> = v.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["Alpha", "beta", "aardvark.txt", "zed.txt"]);
+        sort_entries(&mut v, SortKey::Name, false);
+        let names: Vec<&str> = v.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["beta", "Alpha", "zed.txt", "aardvark.txt"]);
+    }
+
+    #[test]
+    fn cancelled_scan_does_not_publish_partial_entries() {
+        let tmp = temp_fixture();
+        for i in 0..4 {
+            std::fs::write(tmp.join(format!("track-{i}.mp3")), b"").unwrap();
+        }
+        let visits = std::cell::Cell::new(0);
+        let result =
+            read_dir_cancellable(tmp.to_str().unwrap(), false, SortKey::Name, true, || {
+                visits.set(visits.get() + 1);
+                visits.get() == 2
+            });
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     #[test]

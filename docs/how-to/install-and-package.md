@@ -12,7 +12,7 @@ Arca requires:
 - A GPU with Vulkan support and installed Vulkan drivers (e.g. Mesa RADV, Mesa ANV,
   or NVIDIA proprietary)
 - The system libraries Arca opens at runtime: the Vulkan loader, `libwayland-client`,
-  `libxkbcommon`, and the font stack (`fontconfig`, `freetype`, `harfbuzz`, `fribidi`)
+  `libxkbcommon`, `libasound` (ALSA), and the font stack (`fontconfig`, `freetype`, `harfbuzz`, `fribidi`)
 
 The **Optics** modules are compiled into the `arca` binary, so there is no Optics
 runtime package to install. Building from source still needs the Optics

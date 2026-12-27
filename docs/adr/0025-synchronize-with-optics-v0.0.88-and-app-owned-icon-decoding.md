@@ -174,4 +174,4 @@ same-colour shapes with opposite winding (see Decision 2).
 
 - Optics ADR-0174 — pure graphics & UI core
 - [Icon assets README](../../assets/icons/README.md)
-- [Optics migration log](../dev/optics-migration.md)
+- [Optics migration log](../dev/internals/optics-migration.md)

@@ -31,15 +31,13 @@ pub fn target_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("ARCA_TARGET_DIR") {
         return PathBuf::from(dir);
     }
-    if let Some(dir) = std::env::var_os("CARGO_TARGET_DIR") {
-        let dir = PathBuf::from(dir);
-        return if dir.is_absolute() {
-            dir
-        } else {
-            workspace_root().join(dir)
-        };
-    }
+    // CARGO_TARGET_DIR names the root, not the active profile. Derive
+    // the latter from the running test, including custom profiles and triples.
     let exe = std::env::current_exe().expect("current test executable path");
+    profile_dir(&exe)
+}
+
+fn profile_dir(exe: &Path) -> PathBuf {
     // Cargo layouts seen in the wild:
     //   <target>/<profile>/deps/<test>-<hash>          (classic)
     //   <target>/<profile>/build/<pkg>/<hash>/out/<test>-<hash> (newer)
@@ -70,11 +68,6 @@ pub fn binary(name: &str) -> PathBuf {
     if candidate.is_file() {
         return candidate;
     }
-    let release = target.join("release").join(name);
-    if release.is_file() {
-        return release;
-    }
-
     let package = package_for_binary(name).unwrap_or("<unknown package>");
     panic!(
         "workspace binary `{name}` is missing from {}.\n\
@@ -114,6 +107,15 @@ fn package_for_binary(name: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binary_lookup_tracks_the_running_profile() {
+        let exe = Path::new("/tmp/build/custom/x86_64-unknown-linux-gnu/ci/deps/test-hash");
+        assert_eq!(
+            profile_dir(exe),
+            Path::new("/tmp/build/custom/x86_64-unknown-linux-gnu/ci")
+        );
+    }
 
     #[test]
     fn workspace_root_contains_the_workspace_manifest() {

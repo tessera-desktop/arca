@@ -1,4 +1,5 @@
 [package]
+build = "../scripts/optics-rpath.rs"
 name = "arca-tests"
 description = "Root integration and end-to-end test suites for the Arca workspace"
 version.workspace = true
@@ -26,7 +27,7 @@ log.workspace = true
 
 arca-ui = { workspace = true, optional = true }
 # Direct native edges: their `links` metadata publishes the uninstalled Optics
-# rpaths that `build.rs` re-emits for these test executables. Production code
+# rpaths that `scripts/optics-rpath.rs` re-emits for these test executables. Production code
 # reaches them through `arca-ui`.
 optics-app = { workspace = true, optional = true }
 optics-ui = { workspace = true, optional = true }
@@ -41,6 +42,6 @@ name = "e2e"
 path = "e2e/main.rs"
 
 [package.metadata.cargo-machete]
-# Native rpath metadata for the test harnesses; these edges exist so `build.rs`
+# Native rpath metadata for the test harnesses; these edges exist so `scripts/optics-rpath.rs`
 # can see `DEP_*_RPATHS`.
 ignored = ["optics-app", "optics-window"]

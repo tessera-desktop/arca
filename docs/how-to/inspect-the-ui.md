@@ -1,7 +1,7 @@
 # How to Inspect the UI with DevTools
 
 Arca renders through the Optics stack, which ships an in-process runtime
-DevTools drawer ([Optics ADR-0195](https://github.com/ming2k/optics/blob/v0.0.106/docs/adr/0195-runtime-devtools-architecture-and-gating.md)).
+DevTools drawer ([Optics ADR-0195](https://github.com/ming2k/optics/blob/v0.0.131/docs/adr/0195-runtime-devtools-architecture-and-gating.md)).
 It is the supported way to find out why a frame looks or behaves the way it
 does: no external inspector process, no rebuild with debug-only printf, and no
 perturbation of the frame it measures.
@@ -101,7 +101,7 @@ frame must settle at zero damage unless something is still animating.
 
 ## See Also
 
-- [Inspect and Debug a UI](https://github.com/ming2k/optics/blob/v0.0.106/docs/how-to/inspect-ui.md) — the
+- [Inspect and Debug a UI](https://github.com/ming2k/optics/blob/v0.0.131/docs/how-to/inspect-ui.md) — the
   upstream instrument contract, including custom hosts that do not use the
   Optics application shell.
 - [Keyboard Shortcuts](../reference/keyboard-shortcuts.md) — Arca's own

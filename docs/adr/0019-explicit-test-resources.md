@@ -14,7 +14,7 @@ negative_knowledge: true
 - Date: 2026-11-24
 - Deciders: Arca Architecture Working Group
 - Consulted: Optics UI Maintainers, Release Engineering
-- References: [Automated Testing](../dev/testing.md), [Interaction Latency](../dev/interaction-latency.md)
+- References: [Automated Testing](../dev/guides/testing.md), [Interaction Latency](../dev/internals/interaction-latency.md)
 
 ---
 
@@ -130,5 +130,5 @@ Trash test.
 ## Links
 
 - [ADR 0017: Root Test Architecture](0017-synchronize-with-optics-v0.0.86-and-root-test-architecture.md)
-- [Automated Testing](../dev/testing.md)
-- [Interaction Latency](../dev/interaction-latency.md)
+- [Automated Testing](../dev/guides/testing.md)
+- [Interaction Latency](../dev/internals/interaction-latency.md)

@@ -45,3 +45,4 @@ For the record template and guidelines, see [ADR Template](template.md).
 | [0030](0030-synchronize-with-optics-v0.0.93-compositional-ui-and-style-scoping.md) | Synchronize with Optics v0.0.93: Compositional UI Primitives and Scoped Style Quiescence | Accepted | 2026-11-29 |
 | [0031](0031-synchronize-with-optics-v0.0.96-devtools-and-append-only-uploads.md) | Synchronize with Optics v0.0.96: Runtime DevTools, Keyboard-Complete Composites, and Append-Only Thumbnail Uploads | Accepted | 2026-12-03 |
 | [0032](0032-synchronize-with-optics-v0.0.106-safe-api-and-upload-batching.md) | Synchronize with Optics v0.0.106: Safe Rust Surface, Dropped Direct -sys Crates, and Batched Thumbnail Uploads | Accepted | 2026-12-11 |
+| [0033](0033-responsive-optics-file-browser.md) | Responsive File Browsing and Optics v0.0.121 | Accepted | 2026-12-23 |

@@ -1,4 +1,4 @@
-//! Lightweight, dependency-free Quick Look data extraction.
+//! Lightweight Quick Look data extraction.
 //!
 //! The UI owns presentation and animation; this module performs bounded file
 //! reads and turns a path into safe metadata/text that can be rendered without
@@ -33,6 +33,9 @@ pub struct Preview {
     pub kind: PreviewKind,
     pub subtitle: String,
     pub facts: Vec<(String, String)>,
+    /// Original pixel dimensions after EXIF orientation, when available
+    /// from the bounded file prefix without decoding the image.
+    pub image_size: Option<(u32, u32)>,
     /// Bounded UTF-8 text excerpt for text-like files.
     pub text: Option<String>,
 }
@@ -53,6 +56,7 @@ impl Preview {
                 kind: PreviewKind::Generic,
                 subtitle: "Preview unavailable".into(),
                 facts: Vec::new(),
+                image_size: None,
                 text: None,
             };
         };
@@ -82,6 +86,7 @@ impl Preview {
                     ("Contents".into(), count_label),
                     ("Modified".into(), modified),
                 ],
+                image_size: None,
                 text: None,
             };
         }
@@ -98,6 +103,7 @@ impl Preview {
                 kind: PreviewKind::Special,
                 subtitle: node.clone(),
                 facts: vec![("Type".into(), node), ("Modified".into(), modified)],
+                image_size: None,
                 text: None,
             };
         }
@@ -111,13 +117,18 @@ impl Preview {
         ];
 
         let bytes = read_prefix(source);
-        if kind == PreviewKind::Image
-            && let Some((width, height)) = image_dimensions(&mime, &bytes)
-        {
+        let image_size = if kind == PreviewKind::Image {
+            crate::thumbs::preview_dimensions(&bytes)
+        } else {
+            None
+        };
+        if let Some((width, height)) = image_size {
             facts.insert(1, ("Dimensions".into(), format!("{width} × {height}")));
         }
 
-        let text = if matches!(kind, PreviewKind::Text) || looks_like_text(&bytes) {
+        let text = if kind == PreviewKind::Text
+            || (kind == PreviewKind::Generic && looks_like_text(&bytes))
+        {
             Some(text_excerpt(&bytes))
         } else {
             None
@@ -140,6 +151,7 @@ impl Preview {
             kind,
             subtitle,
             facts,
+            image_size,
             text,
         }
     }
@@ -242,74 +254,122 @@ fn text_excerpt(bytes: &[u8]) -> String {
     text
 }
 
-fn image_dimensions(mime: &str, bytes: &[u8]) -> Option<(u32, u32)> {
-    if (mime == "image/png" || bytes.starts_with(b"\x89PNG\r\n\x1a\n")) && bytes.len() >= 24 {
-        Some((
-            u32::from_be_bytes(bytes[16..20].try_into().ok()?),
-            u32::from_be_bytes(bytes[20..24].try_into().ok()?),
-        ))
-    } else if (mime == "image/gif" || bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"))
-        && bytes.len() >= 10
-    {
-        Some((
-            u16::from_le_bytes(bytes[6..8].try_into().ok()?) as u32,
-            u16::from_le_bytes(bytes[8..10].try_into().ok()?) as u32,
-        ))
-    } else if (mime == "image/bmp" || bytes.starts_with(b"BM")) && bytes.len() >= 26 {
-        Some((
-            u32::from_le_bytes(bytes[18..22].try_into().ok()?),
-            u32::from_le_bytes(bytes[22..26].try_into().ok()?),
-        ))
-    } else if mime == "image/jpeg" || bytes.starts_with(b"\xff\xd8") {
-        jpeg_dimensions(bytes)
-    } else {
-        None
-    }
-}
-
-fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
-    if bytes.len() < 4 || bytes[..2] != [0xff, 0xd8] {
-        return None;
-    }
-    let mut offset = 2usize;
-    while offset + 8 < bytes.len() {
-        if bytes[offset] != 0xff {
-            offset += 1;
-            continue;
-        }
-        let marker = bytes[offset + 1];
-        offset += 2;
-        if marker == 0xd8 || marker == 0xd9 {
-            continue;
-        }
-        if offset + 2 > bytes.len() {
-            return None;
-        }
-        let length = u16::from_be_bytes(bytes[offset..offset + 2].try_into().ok()?) as usize;
-        if length < 2 || offset + length > bytes.len() {
-            return None;
-        }
-        if matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf) && length >= 7 {
-            let height = u16::from_be_bytes(bytes[offset + 3..offset + 5].try_into().ok()?) as u32;
-            let width = u16::from_be_bytes(bytes[offset + 5..offset + 7].try_into().ok()?) as u32;
-            return Some((width, height));
-        }
-        offset += length;
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    use image::{DynamicImage, ExtendedColorType, ImageEncoder, ImageFormat};
+    use test_support::fs::TestDir;
+
     #[test]
-    fn parses_png_dimensions() {
-        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-        png.extend_from_slice(&[0; 8]);
-        png.extend_from_slice(&1920u32.to_be_bytes());
-        png.extend_from_slice(&1080u32.to_be_bytes());
-        assert_eq!(image_dimensions("png", &png), Some((1920, 1080)));
+    fn reports_original_dimensions_for_each_supported_format() {
+        let dir = TestDir::new("preview-formats");
+        let image = DynamicImage::new_rgba8(48, 32);
+        for format in [
+            ImageFormat::Png,
+            ImageFormat::Gif,
+            ImageFormat::Bmp,
+            ImageFormat::Jpeg,
+            ImageFormat::WebP,
+            ImageFormat::Ico,
+        ] {
+            let path = dir.join(format!("picture.{}", format.extensions_str()[0]));
+            image.save_with_format(&path, format).unwrap();
+            let preview = Preview::load(path.to_str().unwrap());
+            assert_eq!(preview.image_size, Some((48, 32)), "{format:?}");
+            assert!(preview.text.is_none());
+        }
+    }
+
+    fn encode_oriented(mut encoder: impl ImageEncoder, orientation: u8) {
+        // Little-endian TIFF with one SHORT entry for EXIF Orientation.
+        let mut exif = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+        exif.extend_from_slice(&[orientation, 0, 0, 0, 0, 0, 0, 0]);
+        encoder.set_exif_metadata(exif).unwrap();
+        encoder
+            .write_image(&[0; 12 * 8 * 3], 12, 8, ExtendedColorType::Rgb8)
+            .unwrap();
+    }
+
+    #[test]
+    fn dimensions_match_rendered_orientation_including_mirrored_quarter_turns() {
+        let dir = TestDir::new("preview-exif");
+        for orientation in 1..=8 {
+            let mut bytes = Vec::new();
+            encode_oriented(
+                image::codecs::jpeg::JpegEncoder::new(&mut bytes),
+                orientation,
+            );
+            let path = dir.write("rotated.jpg", &bytes);
+            let preview = Preview::load(path.to_str().unwrap());
+            let rendered = crate::thumbs::decode_preview(&path).unwrap();
+            let (w, h) = if orientation >= 5 { (8, 12) } else { (12, 8) };
+            assert_eq!(preview.image_size, Some((w, h)));
+            assert_eq!((rendered.width, rendered.height), (w, h));
+            assert!(
+                preview
+                    .facts
+                    .contains(&("Dimensions".into(), format!("{w} × {h}")))
+            );
+        }
+    }
+
+    #[test]
+    fn sizing_stops_at_the_prefix_even_when_the_worker_can_decode_the_file() {
+        let dir = TestDir::new("preview-prefix");
+        let mut jpeg = Vec::new();
+        encode_oriented(image::codecs::jpeg::JpegEncoder::new(&mut jpeg), 6);
+        let mut bytes = jpeg[..2].to_vec();
+        // Two long JPEG comments push the image header past READ_LIMIT.
+        for _ in 0..2 {
+            bytes.extend_from_slice(&[0xff, 0xfe, 0xc0, 0x02]);
+            bytes.resize(bytes.len() + 0xc000, b' ');
+        }
+        bytes.extend_from_slice(&jpeg[2..]);
+        let path = dir.write("long-header.jpg", bytes);
+        let preview = Preview::load(path.to_str().unwrap());
+        assert_eq!(preview.image_size, None);
+        let rendered = crate::thumbs::decode_preview(&path).unwrap();
+        assert_eq!((rendered.width, rendered.height), (8, 12));
+    }
+
+    #[test]
+    fn webp_exif_must_fit_the_available_bytes() {
+        let mut bytes = Vec::new();
+        encode_oriented(
+            image::codecs::webp::WebPEncoder::new_lossless(&mut bytes),
+            6,
+        );
+        assert_eq!(crate::thumbs::preview_dimensions(&bytes), Some((8, 12)));
+        let exif = bytes.windows(4).position(|tag| tag == b"EXIF").unwrap();
+        bytes[exif + 4..exif + 8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(crate::thumbs::preview_dimensions(&bytes), Some((12, 8)));
+    }
+
+    #[test]
+    fn header_sizing_does_not_require_pixels_or_exceed_decode_limits() {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        DynamicImage::new_rgba8(48, 32)
+            .write_to(&mut bytes, ImageFormat::Png)
+            .unwrap();
+        let bytes = bytes.into_inner();
+        let start = bytes.windows(4).position(|tag| tag == b"IDAT").unwrap() + 4;
+        assert_eq!(
+            crate::thumbs::preview_dimensions(&bytes[..start]),
+            Some((48, 32))
+        );
+        assert_eq!(crate::thumbs::preview_dimensions(&bytes[..8]), None);
+
+        let mut gif = std::io::Cursor::new(Vec::new());
+        DynamicImage::new_rgba8(48, 32)
+            .write_to(&mut gif, ImageFormat::Gif)
+            .unwrap();
+        let mut gif = gif.into_inner();
+        for (width, height) in [(0u16, 1u16), (32769, 1), (16384, 16384)] {
+            gif[6..8].copy_from_slice(&width.to_le_bytes());
+            gif[8..10].copy_from_slice(&height.to_le_bytes());
+            assert_eq!(crate::thumbs::preview_dimensions(&gif), None);
+        }
     }
 
     #[test]

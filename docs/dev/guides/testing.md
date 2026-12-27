@@ -44,7 +44,7 @@ through `optics_ui::Ui::headless()`.
 The external suites are one package, `arca-tests`, with two test binaries
 (`integration` and `e2e`) so Cargo links each suite once. Shared fixtures live
 in `crates/test-support` (std-only) and `tests/common/`. See
-[`tests/README.md`](../../tests/README.md).
+[`tests/README.md`](../../../tests/README.md).
 
 ---
 
@@ -84,8 +84,9 @@ in `crates/test-support` (std-only) and `tests/common/`. See
 # Everything, canonical runner (process-per-test, timeouts, binary setup)
 cargo nextest run --locked --workspace
 
-# Same graph through Cargo (fast local loop; threads share the process)
-cargo test --locked --workspace
+# Cargo shares a process across tests. Build the e2e binary first.
+cargo build --locked --workspace --bins
+cargo test --locked --workspace -- --test-threads=1
 
 # Fast, native-free engine/XDG/protocol/architecture lane
 cargo nextest run --locked -p arca-tests --no-default-features
@@ -105,7 +106,7 @@ cargo test -p arca-ui --lib
 cargo test large_directory_does_not_overflow_frame_arena_in_any_view
 ```
 
-Nextest uses [`.config/nextest.toml`](../../.config/nextest.toml): a 60 s
+Nextest uses [`.config/nextest.toml`](../../../.config/nextest.toml): a 60 s
 slow-test timeout (so a deadlock fails instead of hanging), a setup script that
 builds `--workspace --bins` once before the end-to-end tests, and single-thread
 groups for the IPC endpoint and trash roundtrip. CI uses the nextest profile,
@@ -173,19 +174,19 @@ reads; a fully stripped artifact fails `--expect static` unless
 
 | Symptom | Likely cause | First inspection |
 | :--- | :--- | :--- |
-| `missing optics-* pkg-config` | Optics C libraries not found | `pkg-config --modversion optics-ui`; see `docs/dev/setup.md` |
+| `missing optics-* pkg-config` | Optics C libraries not found | `pkg-config --modversion optics-ui`; see `docs/dev/guides/setup.md` |
 | `Optics was asked to link ... statically, but no liboptics_*.a was found` | Static build on a shared-only tree | Build Optics with `-Ddefault_library=both`, or pass `OPTICS_DYNAMIC=1` |
 | `Optics was asked to link ... dynamically, but no liboptics_*.so was found` | Shared request on an archive-only tree | Build both, or drop `OPTICS_DYNAMIC` |
 | `... request opposite Optics link modes` | A static and a dynamic switch are both set | Unset one |
 | `FAIL: ... is stripped` | Link gate ran after a full `strip` | Run before stripping or use `--strip-debug` |
 | `workspace binary 'arca' is missing` | E2E suite ran without building the binary | `cargo build --workspace --bins`, or use `cargo nextest run` |
 | `large_directory_does_not_overflow_frame_arena_in_any_view` fails | Unbounded loop in a view builder | `crates/arca-ui/src/content.rs` viewport slicing |
-| `hundreds_of_row_clicks_are_bounded...` fails | Per-click stall or unbounded allocation | `docs/dev/interaction-latency.md` |
+| `hundreds_of_row_clicks_are_bounded...` fails | Per-click stall or unbounded allocation | `docs/dev/internals/interaction-latency.md` |
 | `trash_roundtrip_through_engine_and_undo` fails | Scratch Trash permissions or a record mismatch | Inspect the injected `trash-root` directory and its `.trashinfo` record |
 | `builds_frames_headless` fails | Optics shared libraries not loadable | Run via the workspace harness (rpath relay) or `OPTICS_DYNAMIC=0` |
-| `..._keeps_blocking_reads_off_the_ui_thread` fails | A UI-path change calls `entry::read_dir` synchronously | The span named in the failing frame; `docs/dev/interaction-latency.md` |
+| `..._keeps_blocking_reads_off_the_ui_thread` fails | A UI-path change calls `entry::read_dir` synchronously | The span named in the failing frame; `docs/dev/internals/interaction-latency.md` |
 | `a_stalled_ui_thread_is_alerted...` fails | Watchdog not sampling, or span not published on the heartbeat | `crates/arca-engine/src/telemetry/watchdog.rs` |
-| `damage`/`quiescence` suite fails, or a widget renders wrong | A frame that keeps dirtying itself, wrong geometry, or an unexpected paint rect | Run with `OPTICS_DEVTOOLS=1` and read the Rendering (damage/overlays) and Elements (box model) panels: [Inspect the UI with DevTools](../how-to/inspect-the-ui.md) |
+| `damage`/`quiescence` suite fails, or a widget renders wrong | A frame that keeps dirtying itself, wrong geometry, or an unexpected paint rect | Run with `OPTICS_DEVTOOLS=1` and read the Rendering (damage/overlays) and Elements (box model) panels: [Inspect the UI with DevTools](../../how-to/inspect-the-ui.md) |
 
 ---
 
@@ -215,7 +216,7 @@ reads; a fully stripped artifact fails `--expect static` unless
    pins path-based double-click identity, `state::tests::async_navigation*`
    covers last-writer-wins and history, `ui_flows::asynchronous_navigation_*`
    exercises the production policy, and `interaction_stress::*` bounds
-   repetitive input. See [Interaction Latency](interaction-latency.md).
+   repetitive input. See [Interaction Latency](../internals/interaction-latency.md).
 6. **Portal wire contract.** `chooser_contract::*` plus
    `e2e::portal_prompter::*` cover version refusal, field validation, and the
    one-line response framing.

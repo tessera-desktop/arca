@@ -194,8 +194,7 @@ after you left a large thumbnail grid.
    Without root, `ptrace_scope=1` rejects the attach because the debugger is
    not Arca's ancestor.
 5. **Frames in `liboptics_*`** point at the toolkit. In development builds
-   these libraries load from `../optics/build` (see
-   [Local Worktree](../dev/local-worktree.md)); fix
+   these libraries load from `../optics/build`; fix
    there, rebuild with `meson compile -C ../optics/build`, and restart Arca.
    Debug Optics builds also validate the retained store every frame and abort
    with `optics-ui: retained store invariant violated: …` instead of hanging.

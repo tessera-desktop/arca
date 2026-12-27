@@ -9,9 +9,10 @@ rust-version.workspace = true
 
 [dependencies]
 arca-xdg = { workspace = true }
-# Deliberate exception to the zero-dependency convention: thumbnail decoding
-# needs a PNG/JPEG decoder. PNG/JPEG only — no further format features.
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# Share the image decoder between thumbnails and built-in Quick Look previews.
+image = { version = "0.25", default-features = false, features = [
+    "png", "jpeg", "gif", "webp", "ico", "bmp",
+] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }

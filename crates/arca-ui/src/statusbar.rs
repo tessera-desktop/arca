@@ -1,25 +1,30 @@
-//! Compact status and keyboard-discovery bar.
+//! Folder summary and operation feedback.
 
-use optics_ui::{Align, BorderEdges, Frame, Insets};
+use optics_ui::{Align, Frame, Insets};
 
 use arca_engine::AppState;
 
 use crate::app::UiApp;
-use crate::theme::{self, Tones};
+use crate::layout::{PANE_INSET, STATUS_BAR};
+use crate::theme::Tones;
 
-/// The left-hand summary: listing size, then the selection.
+/// The trailing summary gives the listing size followed by the selection.
 ///
 /// Pure so it can be asserted directly; the widget shell below only lays it
 /// out.
 fn summary(state: &AppState) -> String {
+    if state.navigation_target().is_some() {
+        return "Loading folder…".to_owned();
+    }
     let total = state.entries().len();
-    let filtered = state.visible().len();
-    let mut left = if state.read_error().is_some() {
+
+    let unit = if total == 1 { "item" } else { "items" };
+    let mut text = if state.read_error().is_some() {
         "Folder unavailable".to_string()
     } else if state.filter().is_empty() {
-        format!("{total} items")
+        format!("{total} {unit}")
     } else {
-        format!("{filtered} of {total} items")
+        format!("{} of {total} {unit}", state.visible().len())
     };
 
     let count = state.selected_count();
@@ -32,65 +37,101 @@ fn summary(state: &AppState) -> String {
             .filter(|entry| entry.file_type == arca_engine::FileType::Regular)
             .map(|entry| entry.size)
             .sum();
-        left.push_str(&format!(
+        text.push_str(&format!(
             "  ·  {count} items selected ({})",
             arca_engine::format::format_size(total_size)
         ));
     } else if let Some(selected) = state.selected_entry() {
-        left.push_str(&format!("  ·  {}", selected.name));
+        text.push_str(&format!("  ·  {}", selected.name));
     }
-    left
+    text
 }
 
 pub(crate) fn build_statusbar(app: &mut UiApp, frame: &mut Frame, tones: &Tones) {
-    let left = summary(&app.state);
-
-    let transfer_progress = app
-        .state
-        .io_engine
-        .current_progress
-        .as_ref()
-        .map(|prog| (prog.percent() / 100.0).clamp(0.0, 1.0));
-
-    let right = if let Some(prog) = &app.state.io_engine.current_progress {
+    let available = app.grid_width();
+    let progress = app.state.io_engine.current_progress.as_ref();
+    let fraction = progress.map(|p| (p.percent() / 100.0).clamp(0.0, 1.0));
+    let loading = app.state.navigation_target().is_some();
+    let show_undo = !loading
+        && !app.state.is_purging_trash()
+        && progress.is_none()
+        && app.state.undo_stack.can_undo();
+    let message = if let Some(prog) = progress {
+        // Keep the percentage visible when a long filename is ellipsized.
         format!(
-            "Transferring {}: {:.0}% ({}/{})",
-            prog.current_file,
+            "{:.0}%  ·  {} / {}  ·  {}",
             prog.percent(),
             arca_engine::format::format_size(prog.bytes_copied),
             arca_engine::format::format_size(prog.total_bytes),
+            prog.current_file,
         )
+    } else if loading {
+        "Esc to cancel".to_owned()
     } else {
-        app.state.status.clone().unwrap_or_else(|| {
-            if app.viewport.0 > 800.0 {
-                "SPACE Preview   ENTER Open".into()
-            } else {
-                String::new()
-            }
-        })
+        app.state.status.clone().unwrap_or_default()
     };
     frame
         .row()
-        .height(32.0)
-        .gap(12.0)
-        .padding(Insets::xy(12.0, 4.0))
+        .height(STATUS_BAR)
+        .gap(8.0)
+        .padding(Insets::xy(PANE_INSET, 1.0))
+        .align(Align::End)
         .cross(Align::Center)
-        .bg(tones.status_bar)
-        .border(tones.divider)
-        .border_width(1.0)
-        .border_edges(BorderEdges::TOP)
+        .bg(tones.toolbar)
         .show(|frame| {
-            frame
-                .text(&left)
-                .flex(1.0)
-                .size(11.5)
-                .color(tones.muted)
-                .ellipsis()
-                .show();
-            if let Some(fraction) = transfer_progress {
+            if let Some(fraction) = fraction
+                && available >= 520.0
+            {
                 frame.progress(fraction, 96.0, 6.0);
             }
-            theme::label_colored_sized(frame, &right, 11.5, tones.muted);
+            if !message.is_empty() {
+                frame
+                    .text(&message)
+                    .flex(1.0)
+                    .ellipsis()
+                    .size(12.0)
+                    .color(tones.muted)
+                    .show();
+            }
+            if fraction.is_some() {
+                if frame
+                    .action("Cancel")
+                    .subtle()
+                    .height(24.0)
+                    .tooltip("Cancel transfer (Esc)")
+                    .show()
+                    .clicked
+                {
+                    app.state.cancel_transfer();
+                }
+            } else if show_undo
+                && frame
+                    .action("Undo")
+                    .subtle()
+                    .height(24.0)
+                    .tooltip("Undo last operation (Ctrl+Z)")
+                    .show()
+                    .clicked
+            {
+                app.state.undo();
+            }
+            // On a narrow pane an active operation takes priority over counts.
+            if message.is_empty() || loading || available >= 260.0 {
+                let text = summary(&app.state);
+                let summary = frame
+                    .text(&text)
+                    .align(Align::End)
+                    .ellipsis()
+                    .size(12.0)
+                    .color(tones.muted);
+                if message.is_empty() && show_undo {
+                    summary.flex(1.0).show();
+                } else if message.is_empty() {
+                    summary.max_width(available).show();
+                } else {
+                    summary.max_width(available / 3.0).show();
+                }
+            }
         });
 }
 
@@ -99,6 +140,99 @@ mod tests {
     use super::*;
     use crate::test_support::{fixture, frame};
     use arca_engine::config::Config;
+
+    fn footer_nodes(app: &mut UiApp, width: f32) -> Vec<optics_ui::A11yNode> {
+        let mut ui = optics_ui::Ui::headless().unwrap();
+        let input = optics_ui::Input::new((width, 480.), 1. / 60.);
+        for _ in 0..3 {
+            frame(app, &mut ui, &input);
+        }
+        ui.snapshot()
+            .unwrap()
+            .accessibility_nodes()
+            .into_iter()
+            .filter(|node| node.bounds.y >= 454.0)
+            .collect()
+    }
+
+    #[test]
+    fn summary_sits_at_the_right_grid_gutter_with_and_without_a_sidebar() {
+        let (_dir, mut app) = fixture();
+        for width in [320., 1040.] {
+            let nodes = footer_nodes(&mut app, width);
+            let r = nodes
+                .iter()
+                .find(|node| node.name.as_deref() == Some("2 items"))
+                .unwrap()
+                .bounds;
+            assert!(r.x > width - 100.0, "{r:?}");
+            assert!((r.x + r.w - width + 16.).abs() <= 1., "{r:?}");
+            assert!((r.y + r.h * 0.5 - 467.).abs() <= 1., "{r:?}");
+        }
+    }
+
+    #[test]
+    fn operation_feedback_leaves_room_for_undo_and_the_count() {
+        let (_dir, mut app) = fixture();
+        app.state.undo_stack.push(arca_engine::UndoAction::Copy {
+            destinations: Vec::new(),
+        });
+        app.state.set_status("Copied 2 items".into());
+        for width in [320., 1040.] {
+            let nodes = footer_nodes(&mut app, width);
+            let bounds = |name| {
+                nodes
+                    .iter()
+                    .find(|n| n.name.as_deref() == Some(name))
+                    .unwrap()
+                    .bounds
+            };
+            let message = bounds("Copied 2 items");
+            let undo = bounds("Undo");
+            let count = bounds("2 items");
+            assert!(
+                message.w >= 90. && message.x + message.w <= undo.x,
+                "{nodes:?}"
+            );
+            assert!(undo.x + undo.w <= count.x, "{nodes:?}");
+            assert!((count.x + count.w - width + 16.).abs() <= 1., "{nodes:?}");
+        }
+    }
+
+    #[test]
+    fn long_transfer_names_leave_room_for_progress_and_cancel() {
+        let (_dir, mut app) = fixture();
+        app.state.io_engine.current_progress = Some(arca_engine::JobProgress {
+            job_id: 1,
+            bytes_copied: 1,
+            total_bytes: 4,
+            current_file: "long-file-name".repeat(16),
+            files_completed: 0,
+            total_files: 1,
+            is_finished: false,
+            error: None,
+        });
+        for width in [320., 1040.] {
+            let nodes = footer_nodes(&mut app, width);
+            let text = nodes
+                .iter()
+                .find(|n| n.name.as_deref().is_some_and(|s| s.starts_with("25%")))
+                .unwrap()
+                .bounds;
+            let cancel = nodes
+                .iter()
+                .find(|n| n.name.as_deref() == Some("Cancel"))
+                .unwrap()
+                .bounds;
+            assert!(text.w >= 100. && text.x + text.w <= cancel.x, "{nodes:?}");
+            assert!(
+                cancel.h >= 24.
+                    && cancel.y + cancel.h <= 480.
+                    && cancel.x + cancel.w <= width - 16.,
+                "{nodes:?}"
+            );
+        }
+    }
 
     #[test]
     fn counts_every_entry_when_unfiltered() {

@@ -23,6 +23,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
+use image::ImageDecoder;
+use image::metadata::Orientation;
+
 use crate::xdg;
 
 /// Longest edge of a decoded thumbnail.
@@ -60,13 +63,84 @@ pub fn decode_thumb(path: &Path) -> Option<Thumb> {
     let bytes = match extension.as_str() {
         "flac" => flac_picture(path)?,
         "mp3" => id3_picture(path)?,
-        // Only PNG/JPEG decoders are compiled in (the approved `image`
-        // feature set); keep the dispatch list in sync with it.
+        // Keep the desktop thumbnail cache limited to PNG/JPEG.
         "png" | "jpg" | "jpeg" => read_capped(path)?,
         _ => return None,
     };
-    let image = image::load_from_memory(&bytes).ok()?;
-    let thumb = image.thumbnail(THUMB_SIZE, THUMB_SIZE).to_rgba8();
+    decode_pixels(&bytes, THUMB_SIZE)
+}
+
+/// Quick Look has a separate, screen-sized decode budget. Never reuse a
+/// 128px desktop thumbnail as the document or cache these larger pixels.
+pub fn decode_preview(path: &Path) -> Option<Thumb> {
+    decode_pixels(&read_capped(path)?, 1920)
+}
+
+/// Inspect just the headers in Quick Look's existing prefix. A file whose
+/// headers extend beyond that prefix can still decode on the picture worker.
+pub(crate) fn preview_dimensions(prefix: &[u8]) -> Option<(u32, u32)> {
+    let (decoder, orientation) = image_decoder(prefix)?;
+    let (width, height) = decoder.dimensions();
+    Some(match orientation {
+        Orientation::Rotate90
+        | Orientation::Rotate270
+        | Orientation::Rotate90FlipH
+        | Orientation::Rotate270FlipH => (height, width),
+        _ => (width, height),
+    })
+}
+
+/// Share format detection, limits and orientation between sizing and rendering.
+fn image_decoder(bytes: &[u8]) -> Option<(impl ImageDecoder + '_, Orientation)> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let webp = reader.format() == Some(image::ImageFormat::WebP);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(32768);
+    limits.max_image_height = Some(32768);
+    limits.max_alloc = Some(192 * 1024 * 1024);
+    reader.limits(limits.clone());
+    let mut decoder = reader.into_decoder().ok()?;
+    let (width, height) = decoder.dimensions();
+    if width == 0 || height == 0 {
+        return None;
+    }
+    limits.reserve(decoder.total_bytes()).ok()?;
+    let orientation = if webp {
+        webp_orientation(bytes)
+    } else {
+        decoder.orientation().ok()
+    };
+    Some((decoder, orientation.unwrap_or(Orientation::NoTransforms)))
+}
+
+/// The WebP decoder allocates the declared EXIF length before checking
+/// whether the chunk fits. Borrow the chunk directly from the bounded input.
+fn webp_orientation(bytes: &[u8]) -> Option<Orientation> {
+    let mut chunks = bytes.get(12..)?;
+    while let Some(header) = chunks.get(..8) {
+        let len = u32::from_le_bytes(header[4..].try_into().ok()?) as usize;
+        let payload = &chunks[8..];
+        if &header[..4] == b"EXIF" {
+            return Orientation::from_exif_chunk(payload.get(..len)?);
+        }
+        // RIFF chunks are padded to an even byte boundary.
+        chunks = payload.get(len.checked_add(len & 1)?..)?;
+    }
+    None
+}
+
+fn decode_pixels(bytes: &[u8], edge: u32) -> Option<Thumb> {
+    let (decoder, orientation) = image_decoder(bytes)?;
+    let image = image::DynamicImage::from_decoder(decoder).ok()?;
+    let mut image = if edge == THUMB_SIZE || image.width().max(image.height()) > edge {
+        image.thumbnail(edge, edge)
+    } else {
+        image
+    };
+    image.apply_orientation(orientation);
+    let thumb = image.into_rgba8();
     if thumb.width() == 0 || thumb.height() == 0 {
         return None;
     }
@@ -846,6 +920,18 @@ mod tests {
         ]);
         out.extend_from_slice(&frame);
         out
+    }
+
+    #[test]
+    fn preview_decodes_beyond_thumbnail_size_without_upscaling() {
+        let dir = test_support::fs::TestDir::new("preview-size");
+        let path = dir.path().join("sample.png");
+        std::fs::write(&path, fixture_png(640, 360)).unwrap();
+        let full = decode_preview(&path).unwrap();
+        assert_eq!((full.width, full.height), (640, 360));
+        assert_eq!(decode_thumb(&path).unwrap().width, THUMB_SIZE);
+        std::fs::write(&path, b"invalid").unwrap();
+        assert!(decode_preview(&path).is_none());
     }
 
     #[test]

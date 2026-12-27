@@ -26,6 +26,8 @@ pub enum Command {
     Diagnostics,
     /// Read a portal request from stdin, prompt, write the response.
     Prompter,
+    /// Built-in Quick Look toplevel with a private channel to the browser.
+    Preview,
     /// Run a standalone picker.
     Chooser(ChooserInvocation),
     /// Forward `path` to a running instance instead of opening a window.
@@ -56,6 +58,7 @@ pub const USAGE: &str = "Arca file manager
 Usage:
   arca [--new-window] [--grid|--list|--miller] [--] [DIRECTORY]
   arca --chooser-prompt | arca --prompter
+  arca --preview-stdio   (internal Quick Look window)
   arca --choose-file [-0|--null] [--title TITLE] [--] [DIRECTORY]
   arca --choose-files [-0|--null] [--title TITLE] [--] [DIRECTORY]
   arca --choose-dir [-0|--null] [--title TITLE] [--] [DIRECTORY]
@@ -81,6 +84,9 @@ impl Command {
     /// `path`; injecting it keeps this function pure.
     pub fn parse(args: &[String], forward_probe: impl Fn(&str) -> bool) -> Command {
         let pre_dash = pre_double_dash(args);
+        if args == ["--preview-stdio"] {
+            return Command::Preview;
+        }
 
         // Mode selection is resolved before anything else: a prompter or
         // picker invocation must never fall through to window handling.
@@ -173,6 +179,10 @@ impl Command {
             if !a.starts_with('-') {
                 continue;
             }
+            if a == "--preview-stdio" && args.len() != 1 {
+                unknown.push(a);
+                continue;
+            }
             let known = matches!(
                 a,
                 "-h" | "--help"
@@ -182,6 +192,7 @@ impl Command {
                     | "--null"
                     | "--new-window"
                     | "--diagnostics"
+                    | "--preview-stdio"
                     | "--grid"
                     | "--list"
                     | "--miller"
@@ -276,6 +287,17 @@ mod tests {
 
     fn no_forward(_: &str) -> bool {
         false
+    }
+
+    #[test]
+    fn preview_process_does_not_forward_or_take_a_path_argument() {
+        let options = args(&["--preview-stdio"]);
+        assert_eq!(
+            Command::parse(&options, |_| panic!("must not forward")),
+            Command::Preview
+        );
+        assert!(Command::unknown_options(&options).is_empty());
+        assert!(!Command::unknown_options(&args(&["--preview-stdio", "/tmp"])).is_empty());
     }
 
     #[test]
@@ -454,6 +476,7 @@ mod tests {
     fn usage_text_names_every_accepted_flag() {
         for flag in [
             "--new-window",
+            "--preview-stdio",
             "--diagnostics",
             "--grid",
             "--list",
@@ -536,8 +559,8 @@ mod tests {
         assert!(Command::unknown_options(&args(&["--grid", "/tmp"])).is_empty());
     }
 
-    /// `.desktop` files declare `Exec=arca %U` and `x-scheme-handler/file`, so
-    /// `OpenURI` invokes `arca` with `file://` URIs. Both window launch and
+    /// `.desktop` files declare `Exec=arca %U`, so launchers and portals may
+    /// invoke `arca` with `file://` URIs. Both window launch and
     /// single-instance forwarding must decode them into filesystem paths.
     #[test]
     fn file_uris_are_decoded_for_window_and_forwarding() {

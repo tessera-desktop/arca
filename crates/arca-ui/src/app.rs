@@ -5,12 +5,10 @@ use std::time::Instant;
 use arca_engine::chooser::FileChooserMode;
 use arca_engine::config::{ThemeMode, ViewMode};
 use arca_engine::state::AppState;
-use optics_ui::{
-    Align, CornerRadii, Frame, Input, Insets, LayoutOpts, MouseButton, Rect, TextBuf, Ui,
-};
+use optics_ui::{Align, Frame, Input, MouseButton, Rect, TextBuf, Ui};
 
 use crate::chooser::{self, ChooserState};
-use crate::icons::{IconSet, ids};
+use crate::icons::IconSet;
 use crate::menus;
 use crate::preview::PreviewOverlay;
 use crate::theme::{self, Tones};
@@ -57,9 +55,10 @@ pub(crate) struct VolumeMenu {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ActiveDrag {
-    pub name: String,
+    pub entry: arca_engine::Entry,
     pub path: String,
-    pub is_dir: bool,
+    pub mode: ViewMode,
+    pub width: f32,
     /// The full interchange payload this drag carries — every selected item,
     /// not just the row under the pointer. Dropping must transfer the whole
     /// selection, and the payload must be the same format an external drag
@@ -71,6 +70,7 @@ pub(crate) struct ActiveDrag {
 
 #[derive(Debug, Clone)]
 pub(crate) struct DropTargetZone {
+    pub grid: Option<crate::content::GridHit>,
     pub rect: Rect,
     pub target_path: String,
     pub is_bookmark_zone: bool,
@@ -103,8 +103,11 @@ pub struct UiApp {
     pub(crate) ipc: Option<crate::ipc::IpcServer>,
 
     pub(crate) location: TextBuf,
+    pub(crate) submitted_location: Option<String>,
+    pub(crate) location_error: Option<String>,
     pub(crate) location_focused: bool,
     pub(crate) location_focused_now: bool,
+    pub(crate) location_press: Option<(f32, f32)>,
 
     pub(crate) filter: TextBuf,
     pub(crate) filter_focused: bool,
@@ -130,8 +133,11 @@ pub struct UiApp {
     /// Device whose mount is in flight because the user clicked its sidebar
     /// row; the listing is opened once the mount reports success.
     pub(crate) pending_volume_navigation: Option<String>,
+    pub(crate) ancestors: Option<(Rect, std::path::PathBuf, bool)>,
+    pub(crate) sidebar: crate::layout::Sidebar,
     pub(crate) sidebar_width: f32,
     pub(crate) viewport: (f32, f32),
+    pub(crate) column_widths: content::ColumnWidths,
     pub(crate) miller_seeded_for: Option<String>,
     /// Preview directory whose column scroll was last reset to the top.
     pub(crate) miller_preview_seeded_for: Option<String>,
@@ -148,12 +154,13 @@ pub struct UiApp {
     pub(crate) preview: PreviewOverlay,
     pub chooser: Option<ChooserState>,
     pub(crate) location_completion: Option<LocationCompletionState>,
+    pub(crate) marquee: Option<content::Marquee>,
     pub(crate) active_drag: Option<ActiveDrag>,
     pub(crate) drop_targets: Vec<DropTargetZone>,
+    pub(crate) grid_press: Option<(f32, f32)>,
     pub(crate) cursor_pos: (f32, f32),
     pub(crate) bookmark_drop_rect: Option<Rect>,
-    pub(crate) sub_row_rect: Option<Rect>,
-    pub(crate) pending_paste: bool,
+    pending_paste: Option<(u64, String)>,
     /// The reduced-motion policy last applied to optics-ui's caret blink clock.
     /// `None` forces one application after context creation.
     pub(crate) caret_blink_reduced: Option<bool>,
@@ -165,6 +172,9 @@ pub struct UiApp {
     pub(crate) close_requested: bool,
     pub(crate) hovered_grid_index: Option<usize>,
     pub(crate) next_hovered_grid_index: Option<usize>,
+    pub(crate) keyboard_navigation: bool,
+    pub(crate) reveal_selection: bool,
+    pub(crate) last_view: Option<ViewMode>,
     pub(crate) current_grid_columns: usize,
     /// Whether navigation reads happen on a worker. Production enables this;
     /// deterministic tests and the chooser opt into synchronous reads.
@@ -173,6 +183,7 @@ pub struct UiApp {
     /// avoiding redundant per-frame `set_theme` FFI calls in steady state
     /// (Optics ADR-0184).
     applied_dark: Option<bool>,
+    headless_dark: std::cell::OnceCell<bool>,
     /// Last non-empty status string forwarded to Optics' live-region
     /// announcement channel (Optics v0.0.94, ADR-0191).
     last_announced_status: Option<String>,
@@ -187,39 +198,7 @@ pub struct UiApp {
     pub(crate) activation_token_requests: usize,
 }
 
-/// Move keyboard focus to the first widget built under one of `labels`.
-///
-/// optics-ui resolves the label against the current id scope, so this must run
-/// immediately after the widget inside the container that built it; a label
-/// resolved from the root scope cannot address a nested field. Storing a
-/// label instead of a numeric widget id keeps focus independent of the id
-/// that an earlier build happened to assign. Returns `false` when none of the
-/// labels has been built, which leaves `pending_focus` armed for the next
-/// frame.
-pub(crate) fn focus_any(frame: &mut Frame, labels: &[&str]) -> bool {
-    for label in labels {
-        let name = *label;
-        let Ok(label) = std::ffi::CString::new(name) else {
-            continue;
-        };
-        // SAFETY: the frame is live inside the build callback and `label` is
-        // NUL-terminated. `optics_ui_current_id` only reads the context's id map.
-        let id = unsafe { optics_ui::sys::optics_ui_current_id(frame.as_raw(), label.as_ptr()) };
-        if id == 0 {
-            continue;
-        }
-        // SAFETY: the frame is live and `id` was resolved against this context.
-        unsafe { optics_ui::sys::optics_ui_set_focus(frame.as_raw(), id) };
-        return true;
-    }
-    false
-}
-
-/// Release keyboard focus from whatever widget holds it.
-pub(crate) fn clear_focus(frame: &mut Frame) {
-    // SAFETY: the frame is live inside the build callback; 0 is "no widget".
-    unsafe { optics_ui::sys::optics_ui_set_focus(frame.as_raw(), 0) };
-}
+mod input;
 
 impl UiApp {
     /// Build the app around an IPC endpoint. Callers that do not own the
@@ -279,12 +258,12 @@ impl UiApp {
         thumb_cache: Option<std::path::PathBuf>,
     ) -> UiApp {
         state.set_fs_event_listener(Some(std::sync::Arc::new(|| {
-            optics_window::post_to_main_thread(|| {});
+            let _ = optics_app::Application::post(|| {});
         })));
         // A plugged-in or removed stick must repaint the sidebar without
         // waiting for the pointer to move.
         state.set_device_event_listener(Some(std::sync::Arc::new(|| {
-            optics_window::post_to_main_thread(|| {});
+            let _ = optics_app::Application::post(|| {});
         })));
         let mut thumbs = match thumb_cache {
             Some(cache_dir) => ThumbStore::with_cache_dir(cache_dir),
@@ -293,7 +272,7 @@ impl UiApp {
         // A finished decode wakes the event loop so the card repaints with
         // its thumbnail instead of waiting for the next pointer motion.
         thumbs.set_wake_fn(Some(std::sync::Arc::new(|| {
-            optics_window::post_to_main_thread(|| {});
+            let _ = optics_app::Application::post(|| {});
         })));
         let location = TextBuf::new(4096, state.cwd());
         let filter = TextBuf::new(512, state.filter());
@@ -303,23 +282,31 @@ impl UiApp {
             alerts_in_status: false,
             ipc,
             location,
+            submitted_location: None,
+            location_error: None,
             location_focused: false,
             location_focused_now: false,
+            location_press: None,
             location_completion: None,
+            marquee: None,
             active_drag: None,
             drop_targets: Vec::new(),
+            grid_press: None,
             cursor_pos: (0.0, 0.0),
             bookmark_drop_rect: None,
-            sub_row_rect: None,
-            pending_paste: false,
+            pending_paste: None,
             caret_blink_reduced: None,
             applied_dark: None,
+            headless_dark: Default::default(),
             last_announced_status: None,
             mods: 0,
             fullscreen: false,
             close_requested: false,
             hovered_grid_index: None,
             next_hovered_grid_index: None,
+            keyboard_navigation: false,
+            reveal_selection: false,
+            last_view: None,
             current_grid_columns: 0,
             async_navigation: true,
             icons: IconSet::EMPTY,
@@ -339,8 +326,11 @@ impl UiApp {
             sidebar_menu: None,
             volume_menu: None,
             pending_volume_navigation: None,
-            sidebar_width: 220.0,
+            ancestors: None,
+            sidebar: Default::default(),
+            sidebar_width: crate::layout::DEFAULT_SIDEBAR,
             viewport: (1040.0, 700.0),
+            column_widths: Default::default(),
             miller_seeded_for: None,
             miller_preview_seeded_for: None,
             thumbs,
@@ -356,6 +346,7 @@ impl UiApp {
     /// icon set on that context (Optics ADR-0174, ADR-0025) and seeds the
     /// initial theme before frame 1 (Optics ADR-0184).
     pub fn start(&mut self, ui: &mut Ui) {
+        ui.set_panic_on_duplicate_id(cfg!(any(debug_assertions, test)));
         self.icons = IconSet::register(ui);
         let dark = self.prefers_dark();
         ui.set_theme(theme::branded_theme(dark));
@@ -366,6 +357,7 @@ impl UiApp {
     /// Releases GPU-backed thumbnail textures and the context's icons cleanly
     /// before the window tears down the device and `ui`.
     pub fn shutdown(&mut self, ui: &mut Ui) {
+        self.preview.release(ui);
         self.thumbs.release_all();
         self.icons.unregister(ui);
     }
@@ -382,6 +374,14 @@ impl UiApp {
         self.hovered_grid_index = self.next_hovered_grid_index.take();
         self.mods = input.mods();
         let mouse_down = input.mouse_down(MouseButton::Left);
+        if input.mouse_pressed(MouseButton::Left) {
+            self.grid_press = Some(self.cursor_pos);
+        } else if !mouse_down && !input.mouse_released(MouseButton::Left) {
+            self.grid_press = None;
+        }
+        if mouse_down {
+            self.keyboard_navigation = false;
+        }
 
         // Resolve the modifier before borrowing the drag, so the immutable
         // `drop_action()` call cannot overlap the mutable drag borrow.
@@ -399,7 +399,10 @@ impl UiApp {
                     let target = self
                         .drop_targets
                         .iter()
-                        .find(|z| rect_contains(&z.rect, cursor))
+                        .find(|z| {
+                            rect_contains(&z.rect, cursor)
+                                && z.grid.is_none_or(|g| g.contains(cursor))
+                        })
                         .cloned();
                     if let Some(zone) = target {
                         if zone.is_bookmark_zone {
@@ -414,20 +417,25 @@ impl UiApp {
                     }
                 }
                 self.active_drag = None;
-                frame.place_close("drag-ghost-preview");
             }
         }
         self.drop_targets.clear();
 
         self.sync_caret_blink(frame);
         self.apply_theme(frame);
-        if self.pending_paste
-            && let Some(text) = frame.take_paste()
-        {
-            self.pending_paste = false;
-            self.state.paste_text(&text);
+        if display.0 >= crate::layout::INLINE_SIDEBAR {
+            self.sidebar.drawer = false;
+        }
+        if self.preview.poll_window(&mut self.state) {
+            self.keyboard_navigation = true;
+            self.reveal_selection = true;
+            self.last_click = None;
         }
         self.handle_keys(frame, input);
+        self.column_widths.split_focused = false;
+        self.location_focused_now = false;
+        self.filter_focused_now = false;
+        self.rename_focused_now = false;
         let forwarded = self
             .ipc
             .as_ref()
@@ -450,17 +458,23 @@ impl UiApp {
             }
             optics_window::window_focus();
         }
+        if self.submitted_location.as_deref() != self.state.navigation_target() {
+            self.submitted_location = None;
+        }
         let nav_changed = self.state.poll_navigation();
+        if nav_changed
+            && let Some(target) = self.submitted_location.take()
+            && self.location_focused
+        {
+            self.finish_location(frame, &target);
+        }
         let fs_changed = self.state.drain_fs_events();
         let job_changed = self.state.poll_async_jobs();
         let device_changed = self.state.poll_devices();
         let volume_op_changed = self.state.poll_volume_ops();
         self.finish_pending_volume_navigation();
-        // A running transfer or navigation must keep painting so progress
-        // advances and the completion event is observed without waiting for
-        // the next input.
+        // Keep painting progress and the completion event without waiting for input.
         if nav_changed
-            || self.state.is_navigating()
             || fs_changed
             || job_changed
             || device_changed
@@ -468,7 +482,7 @@ impl UiApp {
             || self.state.is_transferring()
             || self.state.is_managing_volume()
         {
-            optics_window::request_animation_frame();
+            optics_app::Application::request_frame();
         }
         self.sync_active_tab();
         self.thumbs.sync_cwd(self.state.cwd());
@@ -483,43 +497,71 @@ impl UiApp {
             .cross(Align::Stretch)
             .bg(tones.window)
             .show(|frame| {
+                let single = self.single_tab_window();
                 if self.chooser.is_some() {
                     chooser::build_chooser_header(self, frame, input, &tones);
-                } else {
+                } else if !single {
                     tabs::build_tabs(self, frame, input, &tones);
                 }
-                toolbar::build_toolbar(self, frame, &tones);
+                toolbar::build_toolbar(self, frame, input, &tones, single);
 
                 frame.row().flex(1.0).show(|frame| {
-                    sidebar::build_sidebar(self, frame, &tones);
-                    content::build_content(self, frame, &tones);
+                    if self.sidebar_inline() {
+                        sidebar::build_sidebar(self, frame, &tones);
+                    }
+                    if self.chooser.is_some() {
+                        content::build_content(self, frame, input, &tones);
+                    } else {
+                        // The folder summary belongs under the listing. The navigation
+                        // background and resize handle run to the bottom of the window.
+                        frame
+                            .column()
+                            .flex(1.0)
+                            .cross(Align::Stretch)
+                            .show(|frame| {
+                                content::build_content(self, frame, input, &tones);
+                                statusbar::build_statusbar(self, frame, &tones);
+                            });
+                    }
                 });
 
                 if self.chooser.is_some() {
                     chooser::build_chooser_footer(self, frame, &tones);
-                } else {
-                    statusbar::build_statusbar(self, frame, &tones);
                 }
             });
 
+        toolbar::path::parents(self, frame, &tones);
+        sidebar::build_drawer(self, frame, &tones);
+        menus::build_settings_menu(self, frame, &tones);
         if self.chooser.is_some() {
             chooser::build_overwrite_modal(self, frame, &tones);
         } else {
             menus::build_ctx_menu(self, frame, &tones);
-            menus::build_settings_menu(self, frame, &tones);
+
             menus::build_sidebar_menu(self, frame, &tones);
             menus::build_volume_menu(self, frame, &tones);
-            self.preview.sync_selection(&self.state);
-            preview::build_preview(
-                &mut self.preview,
-                &mut self.thumbs,
-                frame,
-                &self.icons,
-                input,
-                &tones,
-            );
         }
-        self.build_drag_preview(frame);
+        self.preview.sync_selection(&mut self.state);
+        preview::build_preview(
+            &mut self.preview,
+            &mut self.thumbs.picture,
+            frame,
+            &self.icons,
+            input,
+            &tones,
+        );
+        content::build_drag_preview(self, frame, &tones);
+        if !frame.has_open_overlay() && self.active_drag.is_none() && self.marquee.is_none() {
+            toolbar::window::resize(frame, input);
+        }
+        // A sidebar or folder click can start a read after poll_navigation.
+        // Schedule the very first loading frame as well as subsequent polls.
+        if self.state.is_navigating() {
+            optics_app::Application::request_frame();
+        }
+        if self.next_hovered_grid_index != self.hovered_grid_index {
+            optics_app::Application::request_frame();
+        }
         self.announce_status_change(frame);
         self.finish_frame();
     }
@@ -540,16 +582,17 @@ impl UiApp {
 
     pub(crate) fn start_drag_candidate(
         &mut self,
-        name: String,
+        entry: &arca_engine::Entry,
         path: String,
-        is_dir: bool,
+        width: f32,
         pending_payload: String,
     ) {
         if self.active_drag.is_none() {
             self.active_drag = Some(ActiveDrag {
-                name,
+                entry: entry.clone(),
                 path,
-                is_dir,
+                mode: self.state.view_mode,
+                width,
                 pending_payload,
                 press_pos: self.cursor_pos,
                 started: false,
@@ -557,56 +600,12 @@ impl UiApp {
         }
     }
 
-    fn build_drag_preview(&self, frame: &mut Frame) {
-        let icons = self.icons;
-        let Some(drag) = &self.active_drag else {
-            return;
-        };
-        if !drag.started {
-            return;
-        }
-
-        let preview_id = "drag-ghost-preview";
-        frame.place_open(preview_id);
-        frame.place(
-            preview_id,
-            &optics_ui::PlaceOpts {
-                band: optics_ui::Band::Tooltip,
-                mode: optics_ui::PlaceMode::Exact,
-                rect: Rect {
-                    x: self.cursor_pos.0 + 12.0,
-                    y: self.cursor_pos.1 + 12.0,
-                    w: 0.0,
-                    h: 0.0,
-                },
-                interactive: false,
-                layout: LayoutOpts {
-                    gap: 6.0,
-                    padding: Insets::all(6.0),
-                    cross: Align::Center,
-                    bg: optics_ui::Color::rgba(22, 27, 40, 225),
-                    corner_radii: CornerRadii::uniform(7.0),
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-            |frame| {
-                frame.row().gap(6.0).cross(Align::Center).show(|frame| {
-                    let icon_id = if drag.is_dir { ids::Folder } else { ids::File };
-                    icons.icon(frame, icon_id, 16.0);
-                    let fg = frame.theme().fg();
-                    theme::label_colored_sized(frame, &drag.name, 12.0, fg);
-                });
-            },
-        );
-    }
-
     /// Mirror the host's reduced-motion policy into optics-ui's caret blink clock
     /// (Optics ADR-0151). A reduced-motion session keeps the caret solid and
     /// silent; leaving it restores the library default through the exported
     /// constant, never a hard-coded period.
     fn sync_caret_blink(&mut self, frame: &mut Frame) {
-        let reduced = preview::frame_reduced_motion(frame);
+        let reduced = frame.reduced_motion();
         if self.caret_blink_reduced == Some(reduced) {
             return;
         }
@@ -616,12 +615,16 @@ impl UiApp {
         } else {
             optics_ui::DEFAULT_CARET_BLINK_PERIOD_S
         };
-        // SAFETY: the frame is live inside the build callback.
-        unsafe { optics_ui::sys::optics_ui_set_caret_blink(frame.as_raw(), period) };
+        frame.set_caret_blink(period);
     }
 
     fn prefers_dark(&self) -> bool {
         match self.state.theme {
+            // Without a running window Optics has no preference watcher and
+            // falls back to spawning gsettings. Query once per headless app.
+            ThemeMode::System if optics_app::Application::geometry().is_none() => *self
+                .headless_dark
+                .get_or_init(optics_app::Application::prefers_dark),
             ThemeMode::System => optics_app::Application::prefers_dark(),
             ThemeMode::Light => false,
             ThemeMode::Dark => true,
@@ -630,8 +633,18 @@ impl UiApp {
 
     fn apply_theme(&mut self, frame: &mut Frame) {
         let dark = self.prefers_dark();
-        if self.applied_dark != Some(dark) {
-            frame.set_theme(theme::branded_theme(dark));
+        let auto_hide = self.state.view_mode == ViewMode::Miller;
+        if self.applied_dark != Some(dark) || frame.theme().scrollbar_auto_hide() != auto_hide {
+            let mut theme = theme::branded_theme(dark);
+            if auto_hide {
+                // Fit the thumb and split hit area inside the column's 8 px inset.
+                theme = theme
+                    .with_scrollbar_auto_hide(true)
+                    .with_scrollbar_width(4.)
+                    .with_scrollbar_edge_inset(4.)
+                    .with_scrollbar_content_gap(0.);
+            }
+            frame.set_theme(theme);
             self.applied_dark = Some(dark);
         }
     }
@@ -648,12 +661,17 @@ impl UiApp {
 
     fn finish_frame(&mut self) {
         if self.close_requested {
-            optics_window::window_close();
+            optics_app::Application::quit();
         }
         if self.renaming.is_some() && self.rename_focused && !self.rename_focused_now {
             self.renaming = None;
         }
 
+        if !self.location_focused_now {
+            self.location_completion = None;
+            self.location_error = None;
+            self.submitted_location = None;
+        }
         self.location_focused = self.location_focused_now;
         self.filter_focused = self.filter_focused_now;
         self.rename_focused = self.rename_focused_now;
@@ -668,7 +686,11 @@ impl UiApp {
         if id == self.observed_tab_id {
             return;
         }
+        self.reveal_selection = true;
         self.observed_tab_id = id;
+        self.ancestors = None;
+        self.submitted_location = None;
+        self.location_error = None;
         self.location.set(self.state.cwd());
         self.filter.set(self.state.filter());
         self.location_focused = false;
@@ -729,6 +751,8 @@ impl UiApp {
     }
 
     pub(crate) fn toggle_preview(&mut self) {
+        self.last_click = None;
+        self.reveal_selection = true;
         self.preview.toggle(&mut self.state);
     }
 
@@ -736,7 +760,7 @@ impl UiApp {
         if self.current_grid_columns > 0 {
             return self.current_grid_columns;
         }
-        let available = (self.viewport.0 - self.sidebar_width - 20.0).max(120.0);
+        let available = self.grid_width();
         let plan = optics_ui::patterns::virtual_grid_calc(
             available,
             self.viewport.1,
@@ -752,6 +776,10 @@ impl UiApp {
     }
 
     pub(crate) fn focus_location(&mut self) {
+        self.location_error = None;
+        if !self.location_focused {
+            self.location.set(self.state.display_path());
+        }
         self.location_completion = None;
         self.pending_focus = Some(FocusTarget::Location);
     }
@@ -761,6 +789,7 @@ impl UiApp {
     }
 
     pub(crate) fn begin_rename(&mut self, name: String) {
+        self.reveal_selection = true;
         self.rename.set(&name);
         self.renaming = Some(name);
         self.rename_focused = false;
@@ -773,19 +802,44 @@ impl UiApp {
             let new_name = self.rename.as_str().into_owned();
             self.state.rename(&original, &new_name);
         }
-        clear_focus(frame);
+        crate::clear_focus(frame);
     }
 
     pub(crate) fn submit_location(&mut self, frame: &mut Frame) {
         self.location_completion = None;
+        self.location_error = None;
         let dest = self.location.as_str().into_owned();
-        if self.navigate_to(&dest) {
-            // For an asynchronous request the toolbar updates the location
-            // text once the reader publishes the new cwd.
+        let target = arca_engine::path::resolve(self.state.cwd(), &dest);
+        if target != self.state.cwd() {
+            self.navigate_to(&dest);
+            if let Some(path) = self.state.navigation_target() {
+                self.submitted_location = Some(path.to_owned());
+                return;
+            }
+        } else {
+            self.cancel_location_request();
+        }
+        self.finish_location(frame, &target);
+    }
+
+    fn finish_location(&mut self, frame: &mut Frame, target: &str) {
+        if self.state.cwd() == target {
             self.location.set(self.state.cwd());
             self.location_focused = false;
             self.location_focused_now = false;
-            clear_focus(frame);
+            crate::clear_focus(frame);
+        } else {
+            self.location_error = self.state.status.clone();
+        }
+    }
+
+    pub(crate) fn cancel_location_request(&mut self) {
+        self.location_error = None;
+        if let Some(target) = self.submitted_location.take()
+            && self.state.navigation_target() == Some(&target)
+        {
+            self.state.cancel_navigation();
+            self.state.set_status(String::new());
         }
     }
 
@@ -1173,308 +1227,14 @@ impl UiApp {
         };
     }
 
-    pub(crate) fn miller_clicked(
-        &mut self,
-        directory: &str,
-        name: &str,
-        visible_index: Option<usize>,
-    ) {
-        let ctrl = self.mods & optics_ui::mods::CTRL != 0;
-        let shift = self.mods & optics_ui::mods::SHIFT != 0;
-        if let Some(visible_idx) = visible_index
-            && (ctrl || shift || self.chooser.is_some())
-        {
-            self.row_clicked(visible_idx, name);
-            return;
-        }
-        self.preview.close();
+    pub(crate) fn miller_clicked(&mut self, directory: &str, name: &str, enter: bool) {
         self.last_click = None;
-        let target = arca_engine::entry::child_path(directory, name);
-        if self.async_navigation && arca_engine::entry::dir_exists(&target) {
-            self.navigate_to(&target);
-            return;
-        }
-        // Selecting a file in an ancestor column first changes the active
-        // directory; that composite operation stays synchronous.
-        self.state.activate_miller_item(directory, name);
-    }
-
-    fn handle_keys(&mut self, frame: &mut Frame, input: &Input) {
-        let mods = input.mods();
-        let shortcut_mod = frame.key_convention().shortcut_mod();
-        let chooser_save_focused = self
-            .chooser
-            .as_ref()
-            .map(|c| c.save_name_focused)
-            .unwrap_or(false);
-        let text_editing = self.location_focused
-            || self.filter_focused
-            || self.rename_focused
-            || self.renaming.is_some()
-            || chooser_save_focused;
-
-        for ev in input.pressed_keys() {
-            let key = ev.key;
-
-            if key == optics_ui::key::ESCAPE {
-                // Dismissal order is innermost-first, and every layer that
-                // handles Escape consumes the key so optics-ui's transient pass
-                // (which runs after the build) cannot dismiss a *different*
-                // overlay in the same keystroke.
-                if self.renaming.is_some() {
-                    frame.consume_key(optics_ui::key::ESCAPE);
-                    self.renaming = None;
-                    clear_focus(frame);
-                    continue;
-                }
-                if self.location_focused {
-                    frame.consume_key(optics_ui::key::ESCAPE);
-                    if let Some(comp) = self.location_completion.take() {
-                        self.location.set(&comp.original_input);
-                        frame.textedit_set_caret("location", comp.original_input.len() as u32);
-                        self.state.set_status(String::new());
-                    } else {
-                        self.location.set(self.state.cwd());
-                        clear_focus(frame);
-                        self.location_focused = false;
-                        self.location_focused_now = false;
-                    }
-                    continue;
-                }
-                if self.filter_focused {
-                    frame.consume_key(optics_ui::key::ESCAPE);
-                    clear_focus(frame);
-                    self.filter_focused = false;
-                    self.filter_focused_now = false;
-                    continue;
-                }
-                // Quick Look is a modal layer above the listing: Escape
-                // closes it before anything else can react.
-                if self.preview.target_open {
-                    frame.consume_key(optics_ui::key::ESCAPE);
-                    self.preview.close();
-                    continue;
-                }
-                // A long transfer is cancellable; cancellation outranks any
-                // remaining dismissal layer because it is the only way to
-                // stop disk work the user started.
-                if self.state.is_transferring() {
-                    frame.consume_key(optics_ui::key::ESCAPE);
-                    self.state.cancel_transfer();
-                    continue;
-                }
-                if let Some(chooser) = &mut self.chooser {
-                    if chooser.overwrite_confirm.is_some() {
-                        frame.consume_key(optics_ui::key::ESCAPE);
-                        frame.place_close(chooser::CHOOSER_OVERWRITE_MODAL);
-                        chooser.overwrite_confirm = None;
-                    } else if frame.has_open_overlay() {
-                        // A ComboBox popup is open; leave Escape unconsumed so
-                        // optics-ui's transient pass dismisses it cleanly.
-                    } else {
-                        frame.consume_key(optics_ui::key::ESCAPE);
-                        chooser.cancel();
-                        optics_window::window_close();
-                    }
-                    continue;
-                }
-            }
-
-            if text_editing {
-                if key == optics_ui::key::RETURN {
-                    frame.consume_key(optics_ui::key::RETURN);
-                    if self.rename_focused {
-                        self.commit_rename(frame);
-                    } else if chooser_save_focused {
-                        chooser::trigger_accept(self);
-                    }
-                } else if key == optics_ui::key::TAB && self.location_focused {
-                    frame.consume_key(optics_ui::key::TAB);
-                }
-                continue;
-            }
-
-            let shortcut = mods & shortcut_mod != 0;
-            let ctrl = mods & optics_ui::mods::CTRL != 0;
-            let alt = mods & optics_ui::mods::ALT != 0;
-            let shift = mods & optics_ui::mods::SHIFT != 0;
-            let extend_selection = shift && self.allows_multi_selection();
-
-            const KEY_SPACE: i32 = optics_ui::key::char(' ');
-            const KEY_R: i32 = optics_ui::key::char('r');
-            const KEY_H: i32 = optics_ui::key::char('h');
-            const KEY_L: i32 = optics_ui::key::char('l');
-            const KEY_F: i32 = optics_ui::key::char('f');
-            const KEY_T: i32 = optics_ui::key::char('t');
-            const KEY_W: i32 = optics_ui::key::char('w');
-            const KEY_Z: i32 = optics_ui::key::char('z');
-            const KEY_Y: i32 = optics_ui::key::char('y');
-            const KEY_A: i32 = optics_ui::key::char('a');
-            const KEY_N: i32 = optics_ui::key::char('n');
-            const KEY_E: i32 = optics_ui::key::char('e');
-            const KEY_C: i32 = optics_ui::key::char('c');
-            const KEY_X: i32 = optics_ui::key::char('x');
-            const KEY_V: i32 = optics_ui::key::char('v');
-            const KEY_Q: i32 = optics_ui::key::char('q');
-            const KEY_1: i32 = optics_ui::key::char('1');
-            const KEY_9: i32 = optics_ui::key::char('9');
-
-            match key {
-                optics_ui::key::TAB if ctrl && self.chooser.is_none() => {
-                    frame.consume_key(optics_ui::key::TAB);
-                    self.state.cycle_tab(shift);
-                    self.sync_active_tab();
-                }
-                optics_ui::key::LEFT if alt => self.go_back(),
-                optics_ui::key::RIGHT if alt => self.go_forward(),
-                optics_ui::key::UP if alt => self.go_up(),
-                optics_ui::key::BACKSPACE if !shortcut && !alt => self.go_up(),
-                optics_ui::key::LEFT
-                    if !shortcut && !alt && self.state.view_mode == ViewMode::Grid =>
-                {
-                    self.state.move_selection_ext(-1, extend_selection)
-                }
-                optics_ui::key::RIGHT
-                    if !shortcut && !alt && self.state.view_mode == ViewMode::Grid =>
-                {
-                    self.state.move_selection_ext(1, extend_selection)
-                }
-                optics_ui::key::LEFT
-                    if !shortcut && !alt && self.state.view_mode == ViewMode::Miller =>
-                {
-                    self.go_up()
-                }
-                optics_ui::key::RIGHT
-                    if !shortcut && !alt && self.state.view_mode == ViewMode::Miller =>
-                {
-                    self.preview.close();
-                    if self.chooser.is_some() {
-                        // In chooser mode, Right descends into a directory but
-                        // never launches an external application for a file.
-                        if let Some(name) = self
-                            .state
-                            .selected_entry()
-                            .filter(|e| e.navigable)
-                            .map(|e| e.name.clone())
-                        {
-                            self.open_child(&name);
-                        }
-                    } else {
-                        self.open_selected();
-                    }
-                }
-                optics_ui::key::UP if !shortcut && !alt => {
-                    let step = if self.state.view_mode == ViewMode::Grid {
-                        self.grid_columns() as i64
-                    } else {
-                        1
-                    };
-                    self.state.move_selection_ext(-step, extend_selection);
-                }
-                optics_ui::key::DOWN if !shortcut && !alt => {
-                    let step = if self.state.view_mode == ViewMode::Grid {
-                        if self.state.selected().is_none() {
-                            1
-                        } else {
-                            self.grid_columns() as i64
-                        }
-                    } else {
-                        1
-                    };
-                    self.state.move_selection_ext(step, extend_selection);
-                }
-                optics_ui::key::RETURN if !shortcut && !alt => {
-                    if self.chooser.is_some() {
-                        chooser::trigger_accept(self);
-                    } else {
-                        self.preview.close();
-                        self.open_selected();
-                    }
-                }
-                optics_ui::key::DELETE if shift && !shortcut && !alt => {
-                    self.preview.close();
-                    self.state.delete_selected_permanently();
-                }
-                optics_ui::key::DELETE if !shortcut && !alt => {
-                    self.preview.close();
-                    self.state.trash_selected();
-                }
-                optics_ui::key::F2 if !shortcut && !alt => {
-                    if let Some(name) = self.state.selected_entry().map(|entry| entry.name.clone())
-                    {
-                        self.begin_rename(name);
-                    }
-                }
-                optics_ui::key::F3 if !shortcut && !alt => self.focus_filter(),
-                optics_ui::key::F5 if !alt => self.state.refresh(),
-                optics_ui::key::F11 if !shortcut && !alt => {
-                    self.fullscreen = !self.fullscreen;
-                    if self.fullscreen {
-                        optics_window::window_fullscreen();
-                    } else {
-                        optics_window::window_windowed();
-                    }
-                }
-                KEY_SPACE if !shortcut && !alt => self.preview.toggle(&mut self.state),
-                KEY_R if shortcut && !shift => self.state.refresh(),
-                KEY_H if shortcut && !shift => self.state.toggle_hidden(),
-                KEY_L if shortcut && !shift => self.focus_location(),
-                KEY_F if shortcut && !shift => self.focus_filter(),
-                KEY_T if shortcut && !shift && self.chooser.is_none() => self.new_tab(),
-                KEY_W if shortcut && !shift && self.chooser.is_none() => self.close_active_tab(),
-                KEY_Z if shortcut && !shift => self.state.undo(),
-                KEY_Z if shortcut && shift => self.state.redo(),
-                KEY_Y if shortcut && !shift => self.state.redo(),
-                KEY_A if shortcut && !shift && self.allows_multi_selection() => {
-                    self.state.select_all()
-                }
-                KEY_N if shortcut && shift => {
-                    if let Some(name) = self.state.create_folder() {
-                        self.begin_rename(name);
-                    }
-                }
-                KEY_E if shortcut && !shift => {
-                    if let Some(name) = self.state.selected_entry().map(|entry| entry.name.clone())
-                    {
-                        self.begin_rename(name);
-                    }
-                }
-                KEY_C if shortcut && !shift => {
-                    self.state.yank_selected(arca_engine::TransferAction::Copy);
-                    if let Some(payload) = self.state.clipboard_payload() {
-                        frame.copy(&payload);
-                    }
-                }
-                KEY_X if shortcut && !shift => {
-                    self.state.yank_selected(arca_engine::TransferAction::Move);
-                    if let Some(payload) = self.state.clipboard_payload() {
-                        frame.copy(&payload);
-                    }
-                }
-                KEY_V if shortcut && !shift => {
-                    if let Some(text) = frame.take_paste() {
-                        self.state.paste_text(&text);
-                    } else {
-                        self.pending_paste = true;
-                        frame.request_paste();
-                        if self.state.clipboard.is_some() {
-                            self.state.paste();
-                            self.pending_paste = false;
-                        }
-                    }
-                }
-                // Standard quit chord: closing the window is the only
-                // sane meaning for it in a single-window file manager.
-                KEY_Q if shortcut && !shift => self.close_requested = true,
-                k if shortcut
-                    && !shift
-                    && self.chooser.is_none()
-                    && (KEY_1..=KEY_9).contains(&k) =>
-                {
-                    self.switch_tab((k - KEY_1) as usize)
-                }
-                _ => {}
-            }
+        if enter {
+            self.navigate_to(&arca_engine::entry::child_path(directory, name));
+        } else if self.async_navigation {
+            self.state.begin_activate_miller_item(directory, name);
+        } else {
+            self.state.activate_miller_item(directory, name);
         }
     }
 }
@@ -1549,7 +1309,6 @@ mod tests {
     #[test]
     fn double_click_into_directory_does_not_panic_on_stale_rows() {
         let (_dir, mut app) = fixture();
-        // List rows record `sub_row_rect`; Grid is the default view.
         app.state.override_view_mode(arca_engine::ViewMode::List);
         let mut ui = optics_ui::Ui::headless().expect("headless ui");
         let settle = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
@@ -1560,10 +1319,8 @@ mod tests {
         // Row 0 is the "sub" directory. Two quick clicks on it trigger the
         // double-click open mid-build; the rows built afterwards in the same
         // frame still reference the old (now stale) entry indices.
-        let row0 = app
-            .sub_row_rect
-            .map(|r| (r.x + r.w * 0.5, r.y + r.h * 0.5))
-            .unwrap_or((500.0, 150.0));
+        let rect = crate::test_support::directory_rect(&app, "sub");
+        let row0 = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
         assert_eq!(app.activation_token_requests, 0);
         for _ in 0..2 {
             let mut press = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
@@ -1716,6 +1473,25 @@ mod tests {
         f11_off.push_key(optics_ui::key::F11, true, false);
         frame(&mut app, &mut ui, &f11_off);
         assert!(!app.fullscreen);
+    }
+
+    #[test]
+    fn delayed_file_paste_cannot_follow_navigation() {
+        let (dir, mut app) = fixture();
+        let mut ui = optics_ui::Ui::headless().unwrap();
+        let idle = optics_ui::Input::new((1040.0, 700.0), 1.0 / 60.0);
+        frame(&mut app, &mut ui, &idle);
+        let mut paste = idle.clone();
+        paste.set_mods(optics_ui::mods::CTRL);
+        paste.push_key(optics_ui::key::char('v'), true, false);
+        frame(&mut app, &mut ui, &paste);
+        assert!(app.pending_paste.is_some());
+        let sub = dir.join("sub");
+        app.state.navigate(sub.to_str().unwrap());
+        ui.paste(&format!("file://{}\r\n", dir.join("a.txt").display()));
+        frame(&mut app, &mut ui, &idle);
+        assert!(app.pending_paste.is_none());
+        assert!(!sub.join("a.txt").exists());
     }
 
     #[test]
@@ -1965,7 +1741,8 @@ mod tests {
         app.start(&mut ui);
         assert!(app.icons.is_registered_on(&mut ui));
         app.shutdown(&mut ui);
-        assert!(crate::device::device().is_none());
+        assert!(app.thumbs.device.is_none());
+        assert!(app.thumbs.picture.device.is_none());
         assert_eq!(
             app.icons,
             crate::icons::IconSet::EMPTY,

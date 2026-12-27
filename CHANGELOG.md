@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+## [0.2.21] - 2026-12-28
+
+### Added
+- Quick Look opens images, text and folders in a separate window that follows the browser selection. Audio previews play inline.
+- Grid selection supports dragging a rectangle around files. Drag previews follow the active view.
+- Trash listings show original locations and deletion dates. Permanent deletion and emptying the Trash run in the background.
+
+### Changed
+- Adapted the browser and file chooser to narrow windows with a collapsible sidebar and responsive controls.
+- Updated the Rust bindings and native build to Optics `v0.0.131`. Browser and chooser share a window lifecycle. Each window releases its own thumbnails and preview textures before shutdown.
+
+### Fixed
+- Hardened Trash operations against redirected directories and stale undo entries when a deleted item’s identifier is reused.
+- Delayed file clipboard replies no longer follow navigation into another directory or tab.
+- End-to-end tests locate the binary in the running test profile even with a custom Cargo target directory.
+
 ## [0.2.20] - 2026-12-11
 
 ### Added
@@ -175,7 +193,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Departure damage tracking for departed nodes (`LENS_NODE_LEAVING`): row deletion in directory listings reliably invalidates and clears the vacated area without stale pixels or full-viewport redraws.
 - Demand-driven presentation quiescence: verified zero-damage sleeping and animation termination for idle frames and segmented view switcher transitions (Optics ADR-0151, ADR-0152).
 - Host-controlled selection and caret positioning (`Frame::textedit_set_selection` and `Frame::textfield_set_caret`): location bar focus (`Ctrl+L`) auto-selects all text, and inline file rename (`F2`) automatically pre-selects the filename stem, preserving extensions.
-- Consolidated developer runbook into `docs/dev/build-and-run.md` conforming to Optics ADR-0125 documentation standards.
+- Consolidated developer runbook into `docs/dev/guides/build-and-run.md` conforming to Optics ADR-0125 documentation standards.
 
 ### Fixed
 - Local-build runpaths now find the full-version `libtransit.so.0.0.78` SONAME by exposing `transit-sys` links metadata to the `arca-ui` and `arca` build scripts.
@@ -329,7 +347,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Comprehensive engineering standards suite in `docs/dev/standards/` (`architecture.md`, `invariants.md`, `adr.md`, `rfc.md`, `taxonomy.md`, `style.md`, `workflow.md`, `postmortems.md`).
 - Living subsystem architecture blueprint in `docs/dev/subsystems.md`.
 - Manual testing runbook with cold-start sandboxing in `docs/dev/manual-testing.md`.
-- Lockstep crate versioning guide in `docs/dev/release-and-versioning.md`.
+- Lockstep crate versioning guide in `docs/dev/guides/release-and-versioning.md`.
 - Chinese documentation (`README-zh.md`).
 - ADR-0004: Alignment with Optics v0.0.60 motion dynamics (`transit`) and hardware premultiplied image upload pipeline.
 

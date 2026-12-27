@@ -24,6 +24,9 @@ struct GlobRule {
 #[derive(Debug, Default)]
 pub struct MimeDatabase {
     rules: Vec<GlobRule>,
+    // Indices preserve the weighted order even when multiple globs match.
+    suffixes: HashMap<String, usize>,
+    other_rules: Vec<usize>,
     aliases: HashMap<String, String>,
     subclasses: HashMap<String, Vec<String>>,
 }
@@ -58,9 +61,46 @@ impl MimeDatabase {
             db.load_subclasses(&mime_dir.join("subclasses"));
         }
 
-        // Sort rules by weight descending
-        db.rules.sort_by_key(|b| std::cmp::Reverse(b.weight));
+        db.index_rules();
         db
+    }
+
+    fn index_rules(&mut self) {
+        self.rules.sort_by_key(|b| std::cmp::Reverse(b.weight));
+        self.suffixes.clear();
+        self.other_rules.clear();
+        for (index, rule) in self.rules.iter().enumerate() {
+            if !rule.case_sensitive
+                && let Some(suffix) = rule.pattern.strip_prefix("*.")
+                && !suffix.contains('*')
+            {
+                self.suffixes
+                    .entry(suffix.to_ascii_lowercase())
+                    .or_insert(index);
+            } else {
+                self.other_rules.push(index);
+            }
+        }
+    }
+
+    fn match_name(&self, name: &str) -> Option<&str> {
+        // Most globs are *.ext. Check each dot to include compound suffixes
+        // such as *.tar.gz, then consider only higher-priority special rules.
+        let folded = name.to_ascii_lowercase();
+        let suffix = folded
+            .match_indices('.')
+            .filter_map(|(i, _)| self.suffixes.get(&folded[i + 1..]).copied())
+            .min();
+        for &index in &self.other_rules {
+            if suffix.is_some_and(|best| index >= best) {
+                break;
+            }
+            let rule = &self.rules[index];
+            if glob_match(&rule.pattern, name, rule.case_sensitive) {
+                return Some(&rule.mime_type);
+            }
+        }
+        suffix.map(|index| self.rules[index].mime_type.as_str())
     }
 
     fn load_globs2(&mut self, path: &Path) {
@@ -130,31 +170,32 @@ impl MimeDatabase {
     /// Resolve the canonical MIME type of `path`.
     #[must_use]
     pub fn guess_mime_type(&self, path: &Path) -> String {
-        // 1. Directory check
         if path.is_dir() {
             return "inode/directory".to_string();
         }
+        self.guess_file_mime_type(path)
+    }
 
+    /// Resolve MIME after a listing has already checked the directory bit.
+    #[must_use]
+    pub fn guess_file_mime_type(&self, path: &Path) -> String {
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy())
             .unwrap_or_default();
 
-        // 2. Glob matching from database
-        for rule in &self.rules {
-            if glob_match(&rule.pattern, &name, rule.case_sensitive) {
-                return self.canonicalize(&rule.mime_type);
-            }
+        if let Some(mime) = self.match_name(&name) {
+            return self.canonicalize(mime);
         }
 
-        // 3. Built-in fast fallback extensions
+        // Built-in fallback extensions
         if let Some(ext) = path.extension().and_then(|s| s.to_str())
             && let Some(mime) = builtin_extension_mime(&ext.to_ascii_lowercase())
         {
             return self.canonicalize(mime);
         }
 
-        // 4. Content / Magic sniffing on the first 512 bytes
+        // Content / Magic sniffing on the first 512 bytes
         if let Some(magic_mime) = sniff_file_magic(path) {
             return self.canonicalize(magic_mime);
         }
@@ -196,8 +237,8 @@ fn glob_match(pattern: &str, text: &str, case_sensitive: bool) -> bool {
         if case_sensitive {
             text.ends_with(suffix)
         } else {
-            text.to_ascii_lowercase()
-                .ends_with(&suffix.to_ascii_lowercase())
+            text.get(text.len().saturating_sub(suffix.len())..)
+                .is_some_and(|part| part.eq_ignore_ascii_case(suffix))
         }
     } else if pattern.ends_with('*')
         && pattern.len() > 1
@@ -207,8 +248,8 @@ fn glob_match(pattern: &str, text: &str, case_sensitive: bool) -> bool {
         if case_sensitive {
             text.starts_with(prefix)
         } else {
-            text.to_ascii_lowercase()
-                .starts_with(&prefix.to_ascii_lowercase())
+            text.get(..prefix.len())
+                .is_some_and(|part| part.eq_ignore_ascii_case(prefix))
         }
     } else if case_sensitive {
         pattern == text
@@ -306,7 +347,9 @@ fn builtin_extension_mime(ext: &str) -> Option<&'static str> {
         "mp3" => "audio/mpeg",
         "flac" => "audio/flac",
         "wav" => "audio/wav",
-        "ogg" => "audio/ogg",
+        "ogg" | "oga" => "audio/ogg",
+        "aif" | "aiff" => "audio/x-aiff",
+        "m4a" => "audio/mp4",
         "mp4" | "m4v" => "video/mp4",
         "mkv" => "video/x-matroska",
         "webm" => "video/webm",
@@ -341,6 +384,39 @@ mod tests {
         assert!(glob_match("*.PNG", "photo.png", false));
         assert!(!glob_match("*.PNG", "photo.png", true));
         assert!(glob_match("Makefile*", "Makefile", false));
+    }
+
+    #[test]
+    fn suffix_index_preserves_weight_case_and_tie_order() {
+        let mut db = MimeDatabase::default();
+        for (weight, mime, pattern, case_sensitive) in [
+            (40, "gzip", "*.gz", false),
+            (50, "archive", "*.tar.gz", false),
+            (60, "special", "track.tar.gz", false),
+            (60, "exact", "*.MP3", true),
+            (50, "audio", "*.mp3", false),
+            (50, "duplicate", "*.MP3", false),
+            (40, "prefix", "track*", false),
+        ] {
+            db.rules.push(GlobRule {
+                weight,
+                mime_type: mime.into(),
+                pattern: pattern.into(),
+                case_sensitive,
+            });
+        }
+        db.index_rules();
+        for (name, expected) in [
+            ("song.GZ", "gzip"),
+            ("a.b.TAR.gz", "archive"),
+            ("TRACK.tar.gz", "special"),
+            ("音乐.MP3", "exact"),
+            ("track.mP3", "audio"),
+            ("track", "prefix"),
+        ] {
+            assert_eq!(db.match_name(name), Some(expected), "{name}");
+        }
+        assert_eq!(db.match_name("音乐"), None);
     }
 
     #[test]

@@ -167,3 +167,27 @@ pub(crate) fn open_preview(app: &mut UiApp, ui: &mut optics_ui::Ui) {
     assert!(app.preview.target_open, "preview must open");
     assert!(app.preview.progress > 0.5, "preview must be visible");
 }
+
+pub(crate) fn directory_rect(app: &UiApp, name: &str) -> optics_ui::Rect {
+    let path = arca_engine::entry::child_path(app.state.cwd(), name);
+    app.drop_targets
+        .iter()
+        .find(|target| {
+            target.target_path == path
+                && (!app.sidebar_inline() || target.rect.x >= app.sidebar_width)
+        })
+        .expect("visible folder")
+        .rect
+}
+
+pub(crate) fn click(app: &mut UiApp, ui: &mut optics_ui::Ui, size: (f32, f32), point: (f32, f32)) {
+    use optics_ui::MouseButton::Left;
+    for down in [true, false] {
+        let mut input = optics_ui::Input::new(size, 1.0 / 60.0);
+        input.set_cursor(point.0, point.1);
+        input.set_mouse_down(Left, down);
+        input.set_mouse_pressed(Left, down);
+        input.set_mouse_released(Left, !down);
+        frame(app, ui, &input);
+    }
+}

@@ -1,4 +1,5 @@
 [package]
+build = "../../scripts/optics-rpath.rs"
 name = "arca-ui"
 description = "Arca file manager UI layer, built on the optics stack (optics-app/optics-ui/optics-window)"
 version.workspace = true
@@ -16,3 +17,8 @@ optics-ui.workspace = true
 log.workspace = true
 roxmltree.workspace = true
 svgtypes.workspace = true
+# Stream local Quick Look audio through the system output device, without
+# a recording backend or an external desktop media player.
+rodio = { version = "0.22.2", default-features = false, features = [
+    "playback", "flac", "mp3", "mp4", "vorbis", "wav", "symphonia-alac", "symphonia-aiff",
+] }

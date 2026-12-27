@@ -8,9 +8,11 @@ How to build, test, and run Arca for development.
 |-------------|-------|
 | Rust toolchain | `rustc` and `cargo`, edition 2024 workspace (1.88+) |
 | Optics stack | Sibling `../optics` checkout for cross-repository development or installed native libraries for the canonical build. `Cargo.toml` enables Optics's `static` feature by default so canonical and release builds embed `liboptics_*.a`; `arca-local` copies `.cargo/optics-local.toml` to `.cargo/config.toml` to patch Optics crates to `../optics/crates/*` and set `[env] OPTICS_SOURCE_DIR`, `OPTICS_BUILD_DIR`, and `OPTICS_DYNAMIC = "1"` for fast shared-library iteration |
-| Meson and a C23 compiler | Required to build the native Optics libraries (`optics-app`, `optics-gfx`, `optics-ui`, `optics-window`); Optics needs `#embed` support (GCC >= 15, Clang >= 19) |
+| Slang shader compiler | Git checkouts require `slangc` on PATH. The Optics source release includes precompiled shaders. |
+| Meson 1.8+ and a C23 compiler | Required to build the native Optics libraries (`optics-app`, `optics-gfx`, `optics-ui`, `optics-window`); Optics needs `#embed` support (GCC >= 15, Clang >= 19) |
 | Vulkan 1.3 runtime and loader | `optics-gfx` is Vulkan-first; requires a Vulkan-capable GPU driver |
 | Wayland compositor | Runtime environment (`optics-window` creates Wayland xdg-shell surfaces) |
+| ALSA development files | Built-in audio preview on Linux requires `libasound2-dev` (Debian/Ubuntu) or `alsa-lib` (Arch) |
 | pkg-config | Required by build scripts to locate native dependencies |
 
 ## Choose Your Workflow
@@ -171,6 +173,6 @@ cargo test -p arca-ui
 
 - [Local Worktree](local-worktree.md) — Detailed
   worktree lifecycle, commit protection, and release promotion.
-- [Optics Migration](optics-migration.md) — Architecture history and workspace
+- [Optics Migration](../internals/optics-migration.md) — Architecture history and workspace
   structure.
-- [README](../../README.md) — User overview, features, and configuration.
+- [README](../../../README.md) — User overview, features, and configuration.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Code-to-documentation synchronisation gates.
 
-`docs/dev/standards/workflow.md` requires user-visible surfaces to be
+`docs/dev/guides/workflow.md` requires user-visible surfaces to be
 documented in the same change that introduces them. Review discipline alone
 did not hold: the CLI reference was missing `--new-window`, the configuration
 reference documented a `sort = modified` value the parser rejected, and the
@@ -165,9 +165,9 @@ def documented_shortcut_chords(reference: str) -> set[str]:
 
 
 def check_keys() -> None:
-    source = read(ROOT / "crates" / "arca-ui" / "src" / "app.rs")
+    source = read(ROOT / "crates" / "arca-ui" / "src" / "app" / "input.rs")
     if "fn handle_keys" not in source:
-        fail("could not locate `fn handle_keys` in crates/arca-ui/src/app.rs")
+        fail("could not locate `fn handle_keys` in crates/arca-ui/src/app/input.rs")
     handler = source.split("fn handle_keys", 1)[1].split("\n#[cfg(test)]", 1)[0]
     reference = read(DOCS / "reference" / "keyboard-shortcuts.md")
 
@@ -175,7 +175,7 @@ def check_keys() -> None:
     if len(bound_chords) < 5:
         fail(
             f"derived only {len(bound_chords)} shortcut chord(s) from handle_keys "
-            f"({sorted(bound_chords)}); parser likely drifted from app.rs"
+            f"({sorted(bound_chords)}); parser likely drifted from app/input.rs"
         )
 
     doc_chords = documented_shortcut_chords(reference)
@@ -190,7 +190,7 @@ def check_keys() -> None:
     if stale_chords:
         fail(
             "shortcut chords documented in docs/reference/keyboard-shortcuts.md "
-            f"but not bound in crates/arca-ui/src/app.rs: {sorted(stale_chords)}"
+            f"but not bound in crates/arca-ui/src/app/input.rs: {sorted(stale_chords)}"
         )
 
     missing_named: list[str] = []
@@ -220,7 +220,7 @@ def check_keys() -> None:
             if label not in reference:
                 missing_named.append(label)
     if matched_named == 0:
-        fail("derived zero named shortcuts from handle_keys; parser drifted from app.rs")
+        fail("derived zero named shortcuts from handle_keys; parser drifted from app/input.rs")
     if missing_named:
         fail(
             "bound named shortcuts undocumented in docs/reference/keyboard-shortcuts.md: "
@@ -272,9 +272,9 @@ def check_test_locality() -> None:
         )
 
     # Modules above a size threshold must carry tests of their own.
-    exempt = {"lib.rs", "test_support.rs", "device.rs"}
+    exempt = {"lib.rs", "test_support.rs"}
     orphaned = []
-    for path in sorted(crate_src.glob("*.rs")):
+    for path in sorted(crate_src.rglob("*.rs")):
         if path.name in exempt:
             continue
         source = read(path)

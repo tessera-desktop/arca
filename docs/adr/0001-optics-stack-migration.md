@@ -53,5 +53,5 @@ The codebase was modularized into three workspace crates:
 
 ## Links
 
-- [Local Worktree](../dev/local-worktree.md)
-- [Optics Migration Contributor Guide](../dev/optics-migration.md)
+- [Local Worktree](../dev/guides/local-worktree.md)
+- [Optics Migration Contributor Guide](../dev/internals/optics-migration.md)

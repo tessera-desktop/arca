@@ -235,3 +235,62 @@ fn root_test_suite_is_a_workspace_member() {
         "the shared test-support crate must be a workspace member"
     );
 }
+
+/// A.7 — shipped desktop entries must claim `inode/directory` only and never
+/// claim `x-scheme-handler/file`. GLib/GIO (`gio open` / `xdg-open`) resolves
+/// `x-scheme-handler/file` before file MIME types, so declaring it hijacks all
+/// local `file://` URIs (images, PDFs, etc.) away from their default viewers.
+#[test]
+fn desktop_entries_do_not_hijack_file_uri_scheme() {
+    let root = crate::common::workspace_root();
+    let canonical_path = root.join("assets/org.tessera.Arca.desktop");
+    let legacy_path = root.join("assets/arca.desktop");
+
+    let canonical = std::fs::read_to_string(&canonical_path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", canonical_path.display()));
+    let legacy = std::fs::read_to_string(&legacy_path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", legacy_path.display()));
+
+    assert_eq!(
+        canonical, legacy,
+        "assets/org.tessera.Arca.desktop and assets/arca.desktop must stay in sync"
+    );
+
+    for (label, text) in [
+        ("assets/org.tessera.Arca.desktop", canonical.as_str()),
+        ("assets/arca.desktop", legacy.as_str()),
+    ] {
+        let mime_line = text
+            .lines()
+            .find_map(|line| line.strip_prefix("MimeType="))
+            .unwrap_or_else(|| panic!("{label} must declare a MimeType= entry"));
+        let mimes: BTreeSet<&str> = mime_line
+            .split(';')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .collect();
+
+        assert!(
+            mimes.contains("inode/directory"),
+            "{label} must declare inode/directory in MimeType, found {mimes:?}"
+        );
+        assert!(
+            !mimes.contains("x-scheme-handler/file"),
+            "{label} must never declare x-scheme-handler/file (hijacks xdg-open/gio open for all local files)"
+        );
+
+        let categories_line = text
+            .lines()
+            .find_map(|line| line.strip_prefix("Categories="))
+            .unwrap_or_else(|| panic!("{label} must declare a Categories= entry"));
+        let categories: BTreeSet<&str> = categories_line
+            .split(';')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .collect();
+        assert!(
+            !(categories.contains("System") && categories.contains("Utility")),
+            "{label} must not mix conflicting main categories System and Utility: {categories:?}"
+        );
+    }
+}

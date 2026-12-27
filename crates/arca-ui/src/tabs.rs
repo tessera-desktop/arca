@@ -1,59 +1,112 @@
 //! Browser tab strip using the optics-ui TabStrip pattern.
 
-use optics_ui::patterns::{TabAction, TabItem, TabStrip};
-use optics_ui::{Align, Frame, Input, Insets, MouseButton};
+use optics_ui::patterns::{ComboBox, ComboBoxItem, TabAction, TabItem, TabStrip};
+use optics_ui::{Align, Frame, Input, Insets};
 
 use crate::app::UiApp;
 use crate::icons::ids;
 use crate::theme::Tones;
 
-fn tab_title(cwd: &str) -> String {
-    std::path::Path::new(cwd)
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| "/".into())
+/// Add just enough path components to distinguish different locations.
+fn tab_title(cwd: &str, tabs: &[arca_engine::state::TabState]) -> String {
+    let full = std::path::Path::new(cwd);
+    let mut start = full;
+    while let Some(parent) = start.parent() {
+        let suffix = full.strip_prefix(parent).expect("ancestor");
+        if !tabs
+            .iter()
+            .any(|other| other.cwd != cwd && std::path::Path::new(&other.cwd).ends_with(suffix))
+        {
+            return suffix.to_string_lossy().into_owned();
+        }
+        start = parent;
+    }
+    cwd.to_owned()
 }
 
-pub(crate) fn build_tabs(app: &mut UiApp, frame: &mut Frame, input: &Input, _tones: &Tones) {
+// Tab strip padding and new-tab button, row margins, gaps and drag spacer.
+const RESERVED: f32 = 60.0;
+const PICKER: f32 = 76.0;
+
+/// The caller has already set aside the CSD group. Keep the active tab
+/// visible even when a narrow viewport also needs the overflow picker.
+fn tab_window(width: f32, count: usize, active: usize) -> (std::ops::Range<usize>, f32) {
+    let space = (width - RESERVED).max(1.0);
+    let overflow = count as f32 * 104.0 > space;
+    let available = if overflow { space - PICKER } else { space };
+    let n = ((available / 104.0).floor() as usize).max(1).min(count);
+    let first = (active.saturating_sub(n / 2)).min(count - n);
+    (
+        first..first + n,
+        (available / n as f32 - 4.0).clamp(64.0, 180.0),
+    )
+}
+
+pub(crate) fn build_tabs(app: &mut UiApp, frame: &mut Frame, input: &Input, tones: &Tones) {
     let icons = app.icons;
+    let controls = crate::toolbar::window::Controls::current();
     frame
         .row()
-        .height(38.0)
+        .height(crate::layout::TAB_BAR)
+        .bg(tones.tab_bar)
         .gap(6.0)
         .padding(Insets::all(4.0))
         .cross(Align::Center)
         .show(|frame| {
-            let tabs: Vec<TabItem> = app
-                .state
-                .tabs()
+            let active = app.state.active_tab_index();
+            let all = app.state.tabs();
+            let (range, max_width) =
+                tab_window(app.viewport.0 - controls.width(), all.len(), active);
+            let offset = range.start;
+            let overflow = range.len() < all.len();
+            let tabs: Vec<_> = all[range]
                 .iter()
                 .map(|tab| {
-                    TabItem::new(tab_title(&tab.cwd))
+                    TabItem::new(tab_title(&tab.cwd, all))
                         .icon(icons.id(ids::Folder))
-                        .closable(app.state.tabs().len() > 1)
+                        .closable(all.len() > 1)
                 })
                 .collect();
-
-            let active_idx = app.state.active_tab_index();
-
             let strip = TabStrip::new("main-tabs")
                 .height(30.0)
-                .min_tab_width(100.0)
-                .max_tab_width(180.0)
+                .min_tab_width(max_width.min(100.0))
+                .max_tab_width(max_width)
                 .show_new_button(true)
                 .close_icon(icons.id(ids::X))
                 .new_icon(icons.id(ids::Plus));
 
-            let action = strip.show(frame, &tabs, active_idx);
+            frame.push_id(&format!("offset-{offset}"));
+            let action = strip.show(frame, &tabs, active - offset);
+            frame.pop_id();
+            let mut picker_pressed = false;
+            if overflow {
+                let items: Vec<_> = all
+                    .iter()
+                    .enumerate()
+                    .map(|(i, tab)| ComboBoxItem::new(format!("{}  {}", i + 1, tab.cwd)))
+                    .collect();
+                let mut selected = -1;
+                let result = ComboBox::new("tab-picker")
+                    .placeholder(format!("{}", all.len()))
+                    .width(68.0)
+                    .height(28.0)
+                    .popup_width((app.viewport.0 - 20.0).min(420.0))
+                    .show(frame, &items, &mut selected);
+                picker_pressed = frame.response().hovered || frame.has_open_overlay();
+                if result.changed
+                    && let Ok(index) = usize::try_from(selected)
+                {
+                    app.switch_tab(index);
+                }
+            }
 
             match action {
-                TabAction::Select(index) => app.switch_tab(index),
-                TabAction::Close(index) => app.close_tab(index),
+                TabAction::Select(index) => app.switch_tab(offset + index),
+                TabAction::Close(index) => app.close_tab(offset + index),
                 TabAction::NewTab => app.new_tab(),
                 // Post-removal coordinates straight from the optics-ui strip;
                 // engine applies remove-then-insert verbatim.
-                TabAction::Move(from, to) => app.move_tab(from, to),
+                TabAction::Move(from, to) => app.move_tab(offset + from, offset + to),
                 // Press frame inside the strip: no model change; the CSD
                 // logic below only reads the flag to suppress the move grab.
                 TabAction::PressedOnTab => {}
@@ -64,28 +117,20 @@ pub(crate) fn build_tabs(app: &mut UiApp, frame: &mut Frame, input: &Input, _ton
             frame.flex(1.0);
             frame.spacer(0.0);
 
-            // Window close button at the far right
-            let close_clicked = icons.button(frame, ids::X, 26.0);
-            if close_clicked {
-                optics_window::window_close();
+            if controls.show(frame, icons) {
+                optics_app::Application::quit();
             }
 
-            // Window drag behavior (CSD):
-            // The top bar background is purely non-interactive (not a button widget,
-            // no hover, no focus outline). When pointer press occurs on the top bar
-            // area outside the close button, request interactive move from compositor.
-            // A press that landed on the strip itself (tab / close / new button)
-            // suppresses the move grab: the strip owns the gesture — a tab drag
-            // must reorder tabs, not move the window.
-            if input.mouse_pressed(MouseButton::Left)
-                && !close_clicked
+            // A press on a tab, its close affordance or the new button
+            // belongs to the strip and must never start a window drag.
+            let (x, y) = input.cursor();
+            if !picker_pressed
+                && !frame.has_open_overlay()
                 && !matches!(action, TabAction::PressedOnTab)
+                && (0.0..crate::layout::TAB_BAR).contains(&y)
+                && (0.0..app.viewport.0 - 4.0 - controls.width()).contains(&x)
             {
-                let (cx, cy) = input.cursor();
-                let (dw, _) = input.display_size();
-                if (0.0..=38.0).contains(&cy) && cx >= 0.0 && cx < dw - 34.0 {
-                    optics_window::window_start_move();
-                }
+                controls.titlebar(input);
             }
         });
 }
@@ -98,6 +143,39 @@ mod tests {
     //! test lives next to the code it constrains.
 
     use crate::test_support::{fixture, frame};
+
+    #[test]
+    fn overflow_keeps_the_active_tab_reachable() {
+        for width in [300.0, 640.0, 1040.0, 1440.0] {
+            for active in 0..32 {
+                let controls = crate::toolbar::window::Controls::current().width();
+                let (range, w) = super::tab_window(width - controls, 32, active);
+                assert!(range.contains(&active));
+                assert!(
+                    range.end <= 32
+                        && range.len() as f32 * (w + 4.0)
+                            + super::RESERVED
+                            + super::PICKER
+                            + controls
+                            <= width
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn shared_basename_gets_the_shortest_unique_suffix() {
+        let (dir, mut app) = fixture();
+        for name in ["one/src", "two/src"] {
+            let path = dir.join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            app.new_tab_at(path.to_str().unwrap());
+        }
+        assert_eq!(
+            super::tab_title(app.state.cwd(), app.state.tabs()),
+            "two/src"
+        );
+    }
 
     /// Drag-to-reorder end-to-end through the headless UI: press on the
     /// first tab, move past the 14px threshold onto the second tab's slot,

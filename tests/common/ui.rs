@@ -161,9 +161,8 @@ impl Harness {
 
 /// Coordinates of the first list row at the default viewport.
 ///
-/// The chrome is 38 px tabs + 48 px toolbar; the content column pads 12 px and
-/// puts a 32 px header above the virtualized scroll, which pads 2 px. Row 0 is
-/// therefore 42 px tall starting near y = 140.
-pub const FIRST_LIST_ROW: (f32, f32) = (500.0, 155.0);
-pub const LIST_ROW_PITCH: f32 = 44.0;
-pub const TOOLBAR_GEAR: (f32, f32) = (1016.0, 69.0);
+/// 48 px toolbar + 4 px inset + 24 px header + 4 px scroll inset,
+/// then half of the 36 px row.
+pub const FIRST_LIST_ROW: (f32, f32) = (500.0, 98.0);
+pub const LIST_ROW_PITCH: f32 = 38.0;
+pub const TOOLBAR_GEAR: (f32, f32) = (922.0, 24.0);
