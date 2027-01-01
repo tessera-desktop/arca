@@ -7,7 +7,7 @@ How to build, test, and run Arca for development.
 | Requirement | Notes |
 |-------------|-------|
 | Rust toolchain | `rustc` and `cargo`, edition 2024 workspace (1.88+) |
-| Optics stack | Sibling `../optics` checkout for cross-repository development or installed native libraries for the canonical build. `Cargo.toml` enables Optics's `static` feature by default so canonical and release builds embed `liboptics_*.a`; `arca-local` copies `.cargo/optics-local.toml` to `.cargo/config.toml` to patch Optics crates to `../optics/crates/*` and set `[env] OPTICS_SOURCE_DIR`, `OPTICS_BUILD_DIR`, and `OPTICS_DYNAMIC = "1"` for fast shared-library iteration |
+| Optics stack | Sibling `../optics` checkout for cross-repository development or installed native libraries for the canonical build. `Cargo.toml` enables Optics's `static` feature by default so canonical and release builds embed `liboptics_*.a`; `arca-local` copies `.cargo/local.toml.example` to `.cargo/config.toml` to patch Optics crates to `../optics/crates/*` and set `[env] OPTICS_SOURCE_DIR`, `OPTICS_BUILD_DIR`, and `OPTICS_DYNAMIC = "1"` for fast shared-library iteration |
 | Slang shader compiler | Git checkouts require `slangc` on PATH. The Optics source release includes precompiled shaders. |
 | Meson 1.8+ and a C23 compiler | Required to build the native Optics libraries (`optics-app`, `optics-gfx`, `optics-ui`, `optics-window`); Optics needs `#embed` support (GCC >= 15, Clang >= 19) |
 | Vulkan 1.3 runtime and loader | `optics-gfx` is Vulkan-first; requires a Vulkan-capable GPU driver |
@@ -31,7 +31,7 @@ builds and live cross-repository iteration coexist cleanly:
 |---------|--------------------|----------------|
 | Rust bindings | Pinned Optics Git source (`features = ["static"]`) | Patched to `../optics/crates/*` via `.cargo/config.toml` |
 | Native linkage | Static `liboptics_*.a` archives by default (override with `OPTICS_DYNAMIC=1`) | Shared `../optics/build` via `[env] OPTICS_DYNAMIC = "1"` + `-rpath` |
-| `.cargo/config.toml` | Absent | `[patch]` + `OPTICS_SOURCE_DIR` / `OPTICS_BUILD_DIR` + `OPTICS_DYNAMIC=1` (`.cargo/optics-local.toml`) |
+| `.cargo/config.toml` | Absent | `[patch]` + `OPTICS_SOURCE_DIR` / `OPTICS_BUILD_DIR` + `OPTICS_DYNAMIC=1` (`.cargo/local.toml.example`) |
 | `Cargo.lock` | Canonical and committed | Locally rewritten by `[patch]`; refused by pre-commit hook |
 | Target directory | Primary `target/` | Worktree-local `target/` |
 | Sibling `../optics` required | No | Yes |
@@ -88,7 +88,7 @@ configure repository hooks:
 
 ```bash
 cd ../arca-local
-cp .cargo/optics-local.toml .cargo/config.toml
+cp .cargo/local.toml.example .cargo/config.toml
 git config core.hooksPath .githooks
 ```
 
@@ -164,7 +164,7 @@ cargo test -p arca-ui
 
 | Symptom | Cause | Solution |
 |---------|-------|----------|
-| `pkg-config` cannot find `optics-app`, `optics-window`, `optics-ui`, or `optics-gfx`, or reports a version mismatch | Optics C libraries not installed, or local `Cargo.lock` still points at an older Optics version than `../optics` | In local mode, build `../optics/build` with Meson, keep `.cargo/optics-local.toml` copied to `.cargo/config.toml`, and run `cargo update -p optics-app -p optics-window -p optics-ui` after `../optics` bumps its version. In canonical mode, install matching Optics packages. |
+| `pkg-config` cannot find `optics-app`, `optics-window`, `optics-ui`, or `optics-gfx`, or reports a version mismatch | Optics C libraries not installed, or local `Cargo.lock` still points at an older Optics version than `../optics` | In local mode, build `../optics/build` with Meson, keep `.cargo/local.toml.example` copied to `.cargo/config.toml`, and run `cargo update -p optics-app -p optics-window -p optics-ui` after `../optics` bumps its version. In canonical mode, install matching Optics packages. |
 | `pre-commit` refuses `Cargo.lock` | `Cargo.lock` was staged in patched `arca-local` mode, or canonical `Cargo.lock` is out of date in `main` | In `arca-local`, run `git restore --staged -- Cargo.lock`. In `main`, run `cargo check --workspace` and stage the regenerated canonical `Cargo.lock`. |
 | Wayland surface creation fails | No active Wayland compositor | Run within a Wayland session (e.g. Aegis, Sway, Hyprland, or GNOME Wayland). |
 | Vulkan device initialization fails | Missing GPU drivers or loader | Ensure Vulkan ICD loader and drivers (Mesa / proprietary) are installed and `vulkaninfo` succeeds. |

@@ -31,7 +31,7 @@ rust-version = "1.88"
 # Vulkan loader, Wayland client, font stack) stay dynamically linked in all
 # modes.
 #
-# A linked development worktree copies .cargo/optics-local.toml to
+# A linked development worktree copies .cargo/local.toml.example to
 # .cargo/config.toml. That file patches every Optics crate to the sibling
 # `../optics/crates/*` checkout, points the `-sys` build scripts at
 # `OPTICS_SOURCE_DIR` / `OPTICS_BUILD_DIR`, and sets `[env] OPTICS_DYNAMIC = "1"`

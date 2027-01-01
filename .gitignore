@@ -2,3 +2,7 @@
 /.cargo/config.toml
 /.muta/
 /.nuo/
+
+# Worktree-specific Cargo overrides
+/.cargo/local.toml
+/.cargo/optics-local.toml

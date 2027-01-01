@@ -1,5 +1,12 @@
 # Local Worktree
 
+Keep machine-specific paths in `.cargo/config.toml` in the linked
+worktree. The shared `.cargo/local.toml.example` is a setup template.
+When upgrading, preserve any edits to the old template in the ignored
+copy before pulling. Check `git check-ignore -v .cargo/config.toml`
+and review `git diff --cached -- .cargo Cargo.lock` before promoting changes
+to `main`.
+
 Arca is developed in two Git worktrees of the same repository: a primary
 worktree on `main` (`../arca/`) that is always canonical, and a linked worktree
 on `local` (`../arca-local/`) that builds against unpublished sibling-repository
@@ -72,7 +79,7 @@ working directory, so each problem gets an isolated home:
 | `Cargo.toml` | Identical; `features = ["static"]` on native Optics deps | Identical |
 | Rust bindings | Pinned Optics Git tag | Patched to `../optics/crates/*` via `.cargo/config.toml` |
 | `Cargo.lock` | Canonical, committed | Locally rewritten by Cargo `[patch]`; never committed from `local` |
-| Cargo config | `.cargo/config.toml` absent (uses installed Optics) | Copied from [.cargo/optics-local.toml](../../../.cargo/optics-local.toml) |
+| Cargo config | `.cargo/config.toml` absent (uses installed Optics) | Copied from [.cargo/local.toml.example](../../../.cargo/local.toml.example) |
 | Native discovery | System-installed Optics | Sibling `../optics` via `OPTICS_SOURCE_DIR` / `OPTICS_BUILD_DIR` |
 | Native linkage | Static `liboptics_*.a` (default `static` feature) | Shared `../optics/build/` via `[env] OPTICS_DYNAMIC = "1"` + rpath relay |
 | Target cache | Primary `target/` | Worktree-local `target/` |
@@ -118,7 +125,7 @@ projects/
 2. **Enable local Optics patching, discovery, and hooks** inside `projects/arca-local/`:
    ```bash
    cd ../arca-local
-   cp .cargo/optics-local.toml .cargo/config.toml
+   cp .cargo/local.toml.example .cargo/config.toml
    git config core.hooksPath .githooks
    ```
    The template patches all Optics crates used by Arca to `../optics/crates/*`

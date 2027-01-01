@@ -41,7 +41,7 @@ meson compile -C ../optics/build
 When building alongside a local Optics development tree in this `arca-local` worktree:
 
 ```bash
-cp .cargo/optics-local.toml .cargo/config.toml
+cp .cargo/local.toml.example .cargo/config.toml
 ```
 
 Report which mode a built binary actually used with
